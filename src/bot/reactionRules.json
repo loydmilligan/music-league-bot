@@ -1,0 +1,13 @@
+{
+  "_help": "Signature reactions. who = display-name fragments (case-insensitive) or exact author ids; words = whole words/phrases in the message. chance = how often the emoji is forced (0..1); otherwise it is offered to Jev as an option with the note as the reason. Restart the bot after editing.",
+  "rules": [
+    {
+      "id": "berto-zorba",
+      "emoji": "🇬🇷",
+      "label": "Greek flag",
+      "note": "Berto is a Zorba - the Greek flag is his signature reaction",
+      "who": ["Bertolina", "Berto"],
+      "chance": 0.3
+    }
+  ]
+}

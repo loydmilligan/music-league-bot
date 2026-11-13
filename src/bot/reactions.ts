@@ -1,4 +1,5 @@
-import type { Palette } from './reactionPalette.js';
+import type { Palette, PaletteCategory } from './reactionPalette.js';
+import { matchRules, type ReactionRule } from './reactionRules.js';
 import type { CmuSwitch } from './cmuSwitch.js';
 import { jevPickState, JevPickHttpError, type JevPicker } from '../chat/jevPick.js';
 import { NOOP_TRACE, type InteractionTrace } from '../storage/interactionLog.js';
@@ -23,6 +24,8 @@ export interface ReactionDeps {
   now?(): number;
   random?(): number;
   guard?: BurstGuard;
+  /** Signature reactions (src/bot/reactionRules.json). Absent = none. */
+  rules?: ReactionRule[];
 }
 
 type FallbackReason = 'no-key' | 'forced-off' | 'error' | 'timeout' | 'bad-answer' | 'burst' | 'send-failed';
@@ -105,15 +108,21 @@ export async function runReaction(msg: ReactionMessage, deps: ReactionDeps): Pro
     const pool = deps.palette.fallbackPool;
     const fallbackEmoji = () => pool[Math.floor(random() * pool.length)];
 
+    const matched = safeCall(() => matchRules(deps.rules ?? [], msg)) ?? [];
+    const forced = matched.find((r) => random() < r.chance);
+
     let reason: FallbackReason | undefined;
     let cause: string | undefined;
     let emoji: string | undefined;
-    if (!deps.picker) reason = 'no-key';
+    if (forced) {
+      emoji = forced.emoji;
+      step('signature', { ok: true, rule: forced.id, emoji });
+    } else if (!deps.picker) reason = 'no-key';
     else if (deps.forceFallback) reason = 'forced-off';
     else if (!(deps.guard ?? DEFAULT_GUARD).allow(msg.author, now)) reason = 'burst';
     else {
       try {
-        emoji = await jevEmoji(msg, deps, deps.picker, step);
+        emoji = await jevEmoji(msg, deps, deps.picker, step, matched);
       } catch (e) {
         reason = e instanceof PickFailure ? e.reason : timedOut(e) ? 'timeout' : 'error';
         if (!(e instanceof PickFailure)) {
@@ -129,7 +138,7 @@ export async function runReaction(msg: ReactionMessage, deps: ReactionDeps): Pro
     }
 
     if (await send(msg, emoji, step, false)) {
-      end(reason ? 'fallback' : 'jev');
+      end(forced ? 'signature' : reason ? 'fallback' : 'jev');
       return;
     }
     // Send failed: one retry with a safe emoji.
@@ -183,6 +192,7 @@ async function jevEmoji(
   deps: ReactionDeps,
   picker: JevPicker,
   step: (n: string, f: { ok: boolean; ms?: number } & Record<string, string | number | boolean>) => void,
+  matched: ReactionRule[],
 ): Promise<string> {
   const state = jevPickState({
     chatName: msg.chatName,
@@ -190,7 +200,10 @@ async function jevEmoji(
     body: msg.body,
     priorMessages: msg.priorMessages,
   });
-  const cats = deps.palette.categories;
+  const signature = signatureCategory(matched);
+  const cats = signature ? [signature, ...deps.palette.categories] : deps.palette.categories;
+  const labels: Record<string, string> = { ...deps.palette.labels };
+  for (const r of matched) labels[r.emoji] = r.label;
   const catInstructions =
     INTRO + 'First choose the kind of reaction. The options are:\n' + cats.map((c) => `${c.id} — ${c.describe}`).join('\n');
   const catDescriptions = Object.fromEntries(cats.map((c) => [c.id, c.describe]));
@@ -213,7 +226,7 @@ async function jevEmoji(
       INTRO + `Now choose the single emoji from the "${category.id}" kind (${category.describe}) that fits best.`,
       category.emojis,
       state,
-      Object.fromEntries(category.emojis.map((x) => [x, deps.palette.labels[x] ?? x])),
+      Object.fromEntries(category.emojis.map((x) => [x, labels[x] ?? x])),
     );
   } catch (err) {
     step('pick-emoji', { ok: false, ms: ms(t0), ...httpStatus(err) });
@@ -223,4 +236,15 @@ async function jevEmoji(
   step('pick-emoji', { ok: !!emoji, ms: ms(t0), cost: e.cost, emoji: emoji ?? '' });
   if (!emoji) throw new PickFailure('bad-answer');
   return emoji;
+}
+
+/** Matched rules the dice skipped, offered to Jev as their own kind of reaction. */
+function signatureCategory(matched: ReactionRule[]): PaletteCategory | null {
+  if (matched.length === 0) return null;
+  const notes = matched.map((r) => r.note).filter(Boolean);
+  return {
+    id: 'signature',
+    describe: 'a running-gag signature reaction for this person or topic' + (notes.length ? ` (${notes.join('; ')})` : ''),
+    emojis: [...new Set(matched.map((r) => r.emoji))],
+  };
 }

@@ -40,6 +40,7 @@ import { openInteractionLog } from './storage/interactionLog.js';
 import { defaultCmuPreview, isFormatLeague, registerPreviewOwner } from './bot/cmuPreview.js';
 import { BurstGuard, runReaction } from './bot/reactions.js';
 import { PALETTE } from './bot/reactionPalette.js';
+import { REACTION_RULES } from './bot/reactionRules.js';
 import { createJevPicker } from './chat/jevPick.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -186,6 +187,7 @@ const reactToMention = (msg: Parameters<typeof handleMessage>[0]) =>
       trace: () => interactionLog.begin('react'),
       log: (line) => console.log(line),
       guard: reactionGuard,
+      rules: REACTION_RULES,
     },
   );
 
