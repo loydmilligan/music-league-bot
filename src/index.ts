@@ -7,7 +7,7 @@ import { SpotifyAdapter } from './spotify/adapter.js';
 import { openDb } from './storage/db.js';
 import {
   createClient, makeSendDm, makeSendPoll, makeSendMedia, makeSay, makeSendToNumber,
-  makeDmTarget, makeDmTargetStrict, makeScreenshotHtml, makeSendImageTo, makeSendFileTo, makeSendTextTo, makeContactName, readReactions,
+  makeDmTarget, makeDmTargetStrict, makeScreenshotHtml, makeSendImageTo, makeSendFileTo, makeSendTextTo, makeContactName, readReactions, makeSendTextGetId, onDmReaction,
 } from './whatsapp/client.js';
 import { allowPlayerDm, loadOptedInWhatsApp } from './whatsapp/optIn.js';
 import Database from 'better-sqlite3';
@@ -40,7 +40,8 @@ import { openInteractionLog } from './storage/interactionLog.js';
 import { defaultCmuPreview, isFormatLeague, registerPreviewOwner } from './bot/cmuPreview.js';
 import { BurstGuard, runReaction } from './bot/reactions.js';
 import { PALETTE } from './bot/reactionPalette.js';
-import { REACTION_RULES } from './bot/reactionRules.js';
+import { insideJokes, matchWeights, openWeightStore } from './bot/reactionWeights.js';
+import { createWeightsDm } from './bot/reactionWeightsDm.js';
 import { createJevPicker } from './chat/jevPick.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -164,6 +165,25 @@ const awardsDm = awardsEnabled
 
 // Emoji reactions to non-command mentions: preview groups only (the same gate sprint 2 uses).
 const cmuPreview = defaultCmuPreview();
+
+// Reaction weights (rlbs): owner-only DM setup, saved in league.db.
+let _weightStore: ReturnType<typeof openWeightStore> | null = null;
+const weightStore = () => (_weightStore ??= openWeightStore(seenMessagesDb()));
+const insideJokeRate = () => {
+  const v = Number(process.env.REACTIONS_INSIDE_JOKE_RATE);
+  return Number.isFinite(v) && v >= 0 && v <= 1 && process.env.REACTIONS_INSIDE_JOKE_RATE !== '' && process.env.REACTIONS_INSIDE_JOKE_RATE !== undefined ? v : undefined;
+};
+let _weightsDm: ReturnType<typeof createWeightsDm> | null = null;
+const weightsDmFlow = () =>
+  (_weightsDm ??= createWeightsDm({
+    store: weightStore(),
+    isOwner: makeIsOwner(makeDmTarget(client), ownerPhone),
+    sendText: makeSendTextGetId(client),
+    log: (l) => console.log(l),
+  }));
+const weightsDm = (msg: Parameters<typeof handleMessage>[0]) =>
+  weightsDmFlow().onMessage({ from: msg.from, author: msg.author, body: msg.body, react: msg.react?.bind(msg) });
+onDmReaction((r) => weightsDmFlow().onReaction(r));
 const reactionGuard = new BurstGuard();
 const reactionPicker = process.env.OPENROUTER_API_KEY
   ? createJevPicker({ apiKey: process.env.OPENROUTER_API_KEY, model: process.env.WHATSAPP_JEV_MODEL })
@@ -187,7 +207,12 @@ const reactToMention = (msg: Parameters<typeof handleMessage>[0]) =>
       trace: () => interactionLog.begin('react'),
       log: (line) => console.log(line),
       guard: reactionGuard,
-      rules: REACTION_RULES,
+      weightFor: (m) => {
+        const store = weightStore();
+        return matchWeights(store.all(), m, store.senderPlayer(m.author, m.notifyName))[0] ?? null;
+      },
+      insideJokes: () => insideJokes(weightStore().all()),
+      insideJokeRate: insideJokeRate(),
     },
   );
 
@@ -215,6 +240,7 @@ const client = createClient(async (msg) => {
     sendDm: makeSendDm(client),
     jevRespond,
     catchMeUp,
+    weightsDm,
     awardsDm,
     cmuDm,
     reactToMention,

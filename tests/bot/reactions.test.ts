@@ -229,3 +229,79 @@ describe('runReaction', () => {
     expect(text).not.toContain(AUTHOR);
   });
 });
+
+describe('runReaction with reaction weights', () => {
+  const seq = (...v: number[]) => { let i = 0; return () => v[Math.min(i++, v.length - 1)]; };
+  const jokes = () => [{ emoji: '🇬🇷', context: 'anything Berto sends' }];
+
+  it('weight roll under chance forces the emoji with no Jev call', async () => {
+    const { t, react, pick, msg, deps } = setup({ weightFor: () => ({ id: 7, emoji: '🇬🇷', chance: 0.3 }), random: () => 0.1 });
+    await runReaction(msg, deps);
+    expect(react).toHaveBeenCalledWith('🇬🇷');
+    expect(pick).not.toHaveBeenCalled();
+    expect(t.outcome()).toBe('weight');
+    expect(t.steps('weight')[0]).toMatchObject({ rule: 7, hit: true });
+  });
+
+  it('weight roll over chance goes to Jev and logs the miss', async () => {
+    const { t, react, msg, deps } = setup({ weightFor: () => ({ id: 7, emoji: '🇬🇷', chance: 0.3 }), random: () => 0.9 });
+    await runReaction(msg, deps);
+    expect(react).toHaveBeenCalledWith('🍆');
+    expect(t.steps('weight')[0]).toMatchObject({ rule: 7, hit: false });
+    expect(t.outcome()).toBe('jev');
+  });
+
+  it('playoff: inside-joke run vs plain run, third pick decides', async () => {
+    const { t, react, pick, msg, deps } = setup({ insideJokes: jokes, random: () => 0.1 });
+    pick.mockImplementation(async (instr: string, opts: string[]) => {
+      if (opts.includes('inside-joke')) return { choice: 'inside-joke', cost: 0 };
+      if (opts.includes('hype')) return { choice: 'hype', cost: 0 };
+      if (instr.includes('Two friends')) return { choice: '🇬🇷', cost: 0 };
+      return { choice: opts[0], cost: 0 };
+    });
+    await runReaction(msg, deps);
+    // run A: category (with inside-joke) + emoji; run B: category + emoji; playoff: 1.
+    expect(pick).toHaveBeenCalledTimes(5);
+    const playoff = pick.mock.calls[4];
+    expect(playoff[1]).toEqual(['🇬🇷', '🎉']);
+    expect(playoff[3]).toEqual({ '🇬🇷': 'inside joke: anything Berto sends', '🎉': 'party popper' });
+    expect(react).toHaveBeenCalledWith('🇬🇷');
+    expect(t.steps('playoff')[0]).toMatchObject({ ok: true, a: '🇬🇷', b: '🎉', winner: '🇬🇷' });
+    const catCalls = pick.mock.calls.filter((c) => (c[1] as string[]).includes('hype'));
+    expect(catCalls.filter((c) => (c[1] as string[]).includes('inside-joke'))).toHaveLength(1);
+  });
+
+  it('no playoff when the rate roll misses or there are no weights', async () => {
+    const a = setup({ insideJokes: jokes, random: seq(0.9) });
+    await runReaction(a.msg, a.deps);
+    expect(a.pick).toHaveBeenCalledTimes(2);
+    const b = setup({ insideJokes: () => [], random: () => 0 });
+    await runReaction(b.msg, b.deps);
+    expect(b.pick).toHaveBeenCalledTimes(2);
+  });
+
+  it('insideJokeRate is configurable', async () => {
+    const s = setup({ insideJokes: jokes, random: () => 0.5, insideJokeRate: 0.6 });
+    await runReaction(s.msg, s.deps);
+    expect(s.pick.mock.calls.length).toBeGreaterThan(2);
+  });
+
+  it('same answer from both runs skips the third pick', async () => {
+    const { pick, react, msg, deps } = setup({ insideJokes: jokes, random: () => 0.1 });
+    await runReaction(msg, deps);
+    expect(pick).toHaveBeenCalledTimes(4);
+    expect(react).toHaveBeenCalledWith('🍆');
+  });
+
+  it('playoff pick failure falls back to the plain run', async () => {
+    const { react, pick, msg, deps } = setup({ insideJokes: jokes, random: () => 0.1 });
+    pick.mockImplementation(async (instr: string, opts: string[]) => {
+      if (instr.includes('Two friends')) throw new Error('boom');
+      if (opts.includes('inside-joke')) return { choice: 'inside-joke', cost: 0 };
+      if (opts.includes('hype')) return { choice: 'hype', cost: 0 };
+      return { choice: opts[0], cost: 0 };
+    });
+    await runReaction(msg, deps);
+    expect(react).toHaveBeenCalledWith('🎉');
+  });
+});

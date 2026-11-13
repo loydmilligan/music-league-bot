@@ -123,6 +123,13 @@ function pushToBuffer(chatId: string, msg: BufferedMsg) {
   chatBuffer.set(chatId, buf);
 }
 
+export type DmReactionHandler = (r: { msgId: string; chatId: string; senderId: string; emoji: string }) => Promise<void>;
+let dmReactionHandler: DmReactionHandler | null = null;
+/** Receive emoji reactions made in private chats (the rlbs setup flow). */
+export function onDmReaction(h: DmReactionHandler | null): void {
+  dmReactionHandler = h;
+}
+
 export function createClient(onMessage: (msg: WhatsAppMessage) => Promise<void>): ClientType {
   const puppeteerArgs = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'];
   // One-shot relinking without a camera: put the bot account's phone number
@@ -184,9 +191,17 @@ export function createClient(onMessage: (msg: WhatsAppMessage) => Promise<void>)
       if (isOwnReaction(reaction as { id?: { fromMe?: boolean }; senderId?: string }, selfIds)) return;
       const remote = reaction.msgId?.remote as unknown;
       const chatId = typeof remote === 'string' ? remote : (remote as { _serialized?: string } | undefined)?._serialized;
-      if (!chatId || !chatId.endsWith('@g.us')) return;
+      if (!chatId) return;
       const targetMsgId = serializeMsgId(reaction.msgId);
       if (!targetMsgId) return;
+      if (!chatId.endsWith('@g.us')) {
+        // DM reactions are never stored; only the rlbs setup flow listens.
+        const h = dmReactionHandler;
+        if (h) {
+          void h({ msgId: targetMsgId, chatId: String(chatId), senderId: reaction.senderId, emoji: reaction.reaction ?? '' }).catch(() => undefined);
+        }
+        return;
+      }
       recordReaction({
         targetMsgId,
         chatId: String(chatId),
@@ -498,6 +513,14 @@ export function makeSendFileTo(client: ClientType): (chatId: string, filePath: s
 export function makeSendImageTo(client: ClientType): (chatId: string, filePath: string, caption?: string) => Promise<void> {
   return async (chatId, filePath, caption) => {
     await client.sendMessage(await dmTarget(client, chatId), MessageMedia.fromFilePath(filePath), caption ? { caption } : undefined);
+  };
+}
+
+/** Send text to a chat exactly as given and return the sent message's serialized id. */
+export function makeSendTextGetId(client: ClientType): (chatId: string, text: string) => Promise<string | null> {
+  return async (chatId, text) => {
+    const sent = await client.sendMessage(chatId, text);
+    return serializeMsgId((sent as { id?: unknown } | undefined)?.id);
   };
 }
 
