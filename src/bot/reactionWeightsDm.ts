@@ -3,7 +3,7 @@ import {
   formatRecord,
   parseWeightCommand,
   pct,
-  WEIGHTS_HELP,
+  weightsHelp,
   type WeightCmd,
   type WeightDraft,
   type WeightKind,
@@ -125,7 +125,7 @@ export function createWeightsDm(deps: WeightsDmDeps): WeightsDm {
       const to = msg.from;
       switch (cmd.op) {
         case 'help':
-          await reply(to, WEIGHTS_HELP);
+          await reply(to, weightsHelp(cmd.kind));
           return true;
         case 'error':
           await reply(to, cmd.text);

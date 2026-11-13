@@ -36,7 +36,11 @@ describe('parseWeightCommand', () => {
   });
   it('help', () => {
     expect(p('rlbs')).toEqual({ op: 'help' });
-    expect(p('rlbs-p')).toEqual({ op: 'help' });
+    expect(p('rlbs help')).toEqual({ op: 'help' });
+    expect(p('RLBS ?')).toEqual({ op: 'help' });
+    expect(p('rlbs-p')).toEqual({ op: 'help', kind: 'personal' });
+    expect(p('rlbs-p help')).toEqual({ op: 'help', kind: 'personal' });
+    expect(p('rlbs-content help')).toEqual({ op: 'help', kind: 'content' });
   });
   it('personal add forms', () => {
     expect(p('rlbs-p berto !')).toEqual({ op: 'add', kind: 'personal', name: 'berto', word: '!', chance: 1 });

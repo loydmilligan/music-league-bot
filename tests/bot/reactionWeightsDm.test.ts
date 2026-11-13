@@ -91,8 +91,16 @@ describe('rlbs DM flow', () => {
 
   it('help and errors reply', async () => {
     const s = setup();
-    await s.say('rlbs');
+    await s.say('rlbs help');
     expect(s.last()).toContain('rlbs-p <name>');
+    expect(s.last()).toContain('rlbs-c <word>');
+    expect(s.last()).toContain('WHICH ONE WINS');
+    await s.say('rlbs-p help');
+    expect(s.last()).toContain('PERSONAL');
+    expect(s.last()).not.toContain('CONTENT —');
+    await s.say('rlbs-c help');
+    expect(s.last()).toContain('CONTENT');
+    expect(s.last()).not.toContain('PERSONAL —');
     await s.say('rlbs-p berto zorba 500');
     expect(s.last()).toContain("isn't a percentage");
   });

@@ -30,7 +30,7 @@ export type WeightDraft = Omit<WeightRecord, 'id' | 'emoji'>;
 // ---------------------------------------------------------------- commands
 
 export type WeightCmd =
-  | { op: 'help' }
+  | { op: 'help'; kind?: WeightKind }
   | { op: 'list'; kind: WeightKind; filter?: string }
   | { op: 'rm'; kind: WeightKind; id: number }
   | { op: 'add'; kind: WeightKind; name: string; word: string; chance: number }
@@ -66,10 +66,10 @@ export function parseWeightCommand(body: string): WeightCmd | null {
   const text = body.trim();
   const m = PREFIX.exec(text);
   if (!m) return null;
-  if (!m[1]) return { op: 'help' };
+  if (!m[1]) return { op: 'help' }; // rlbs, rlbs help, rlbs anything
   const kind: WeightKind = m[1].toLowerCase().startsWith('p') ? 'personal' : 'content';
   const t = tokens(text.slice(m[0].length));
-  if (t.length === 0 || /^(help|\?)$/i.test(t[0])) return { op: 'help' };
+  if (t.length === 0 || /^(help|\?)$/i.test(t[0])) return { op: 'help', kind };
   if (/^(ls|list)$/i.test(t[0]) && t.length === 1) return { op: 'list', kind };
   if (/^rm$/i.test(t[0])) {
     const id = Number(t[1]?.replace(/^#/, ''));
@@ -100,19 +100,55 @@ export function parseWeightCommand(body: string): WeightCmd | null {
   return { op: 'add', kind, name: second, word: name, chance };
 }
 
-export const WEIGHTS_HELP = [
-  'Reaction weights (rlbs)',
-  '',
-  'Personal (the sender):',
-  '  rlbs-p <name> <word|!> [%]  — ! = anything they send',
-  '  rlbs-p list  ·  rlbs-p <name>  ·  rlbs-p rm <#>',
-  '',
-  'Content (anyone talking about it):',
-  '  rlbs-c <word> <name|!> [%]  — name = must also mention them',
-  '  rlbs-c list  ·  rlbs-c <word>  ·  rlbs-c rm <#>',
-  '',
-  '% is .01–.99 or 1–100; blank = 100%. After you add one, react to my reply with the emoji to use.',
-].join('\n');
+const HELP_PERSONAL = [
+  'PERSONAL — what the sender says',
+  '  rlbs-p <name> <word|!> [%]',
+  '  rlbs-p berto zorba 30   → when Berto says "zorba", 30%',
+  '  rlbs-p berto !.3        → anything Berto sends, 30%',
+  '  rlbs-p berto !          → anything Berto sends, every time',
+  '  rlbs-p list             → everyone with records, numbered',
+  '  rlbs-p berto            → just Berto\'s records',
+  '  rlbs-p rm 3             → delete record #3',
+];
+
+const HELP_CONTENT = [
+  'CONTENT — anyone talking about something',
+  '  rlbs-c <word> <name|!> [%]',
+  '  rlbs-c zorba berto .5   → someone says "zorba" and "berto", 50%',
+  '  rlbs-c zorba !          → anyone says "zorba", every time',
+  '  rlbs-c list             → every word with records, numbered',
+  '  rlbs-c zorba            → just the "zorba" records',
+  '  rlbs-c rm 3             → delete record #3',
+  '  (names match literally — add a record per nickname)',
+];
+
+const HELP_SETUP = [
+  'SETTING ONE UP',
+  '  I 👍 your command and read it back. React to my reply with the',
+  '  emoji to use; I confirm with ✅. The prompt lasts 15 minutes.',
+  '  Same person + word again replaces the old record.',
+];
+
+const HELP_PCT = ['% = .01–.99 or 1–100. Blank = 100%. Long forms: rlbs-personal, rlbs-content.'];
+
+const HELP_RULES = [
+  'WHICH ONE WINS',
+  '  Personal beats content; a word beats !; then the higher %.',
+  '  Only the winner rolls its % (once). If it misses, the AI picks —',
+  '  and sometimes weighs your saved emoji as inside jokes anyway.',
+];
+
+export function weightsHelp(kind?: WeightKind): string {
+  const blocks =
+    kind === 'personal'
+      ? [HELP_PERSONAL, HELP_SETUP, HELP_PCT]
+      : kind === 'content'
+        ? [HELP_CONTENT, HELP_SETUP, HELP_PCT]
+        : [['Reaction weights (rlbs) — help: rlbs help · rlbs-p help · rlbs-c help'], HELP_PERSONAL, HELP_CONTENT, HELP_SETUP, HELP_PCT, HELP_RULES];
+  return blocks.map((b) => b.join('\n')).join('\n\n');
+}
+
+export const WEIGHTS_HELP = weightsHelp();
 
 // ---------------------------------------------------------------- store
 
