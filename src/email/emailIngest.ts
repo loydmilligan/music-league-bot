@@ -174,9 +174,47 @@ function resolveRoundId(db: Database.Database, p: ParsedEmail): number | null {
          LIMIT 1`,
       )
       .get(p.roundName, leagueId, leagueId) as { id: number } | undefined;
-    return row?.id ?? null;
+    if (row) return row.id;
+    // Name miss: a survey-managed round can still be titled "TBD" while the
+    // email already carries its real name. The person-level events (who
+    // submitted / who voted) fall back to the phase timestamps, or null.
+    if ((p.type === 'user_voted' || p.type === 'user_submitted') && leagueId != null) {
+      return resolveRoundByWindow(db, leagueId, p.sentAt);
+    }
+    return row ?? null;
   }
   return null;
+}
+
+/**
+ * The round of the league's active season an event time falls in, by the
+ * email-derived phase timestamps (round_started_at comes from emails carrying
+ * the exact ML round id; the stored deadlines drift and cannot be trusted):
+ * the most recently STARTED round, unless its voting had already ended.
+ * Used only when the round name cannot be matched (a round still titled
+ * "TBD"). No started round, or a stale one → null (never guess).
+ */
+export function resolveRoundByWindow(
+  db: Database.Database,
+  leagueId: number,
+  sentAt: string,
+): number | null {
+  try {
+    const row = db
+      .prepare(
+        `SELECT r.id, r.voting_ended_at FROM rounds r
+         JOIN seasons s ON s.id = r.season_id
+         WHERE s.league_id = ? AND s.status = 'active'
+           AND r.round_started_at IS NOT NULL AND julianday(r.round_started_at) <= julianday(?)
+         ORDER BY julianday(r.round_started_at) DESC LIMIT 1`,
+      )
+      .get(leagueId, sentAt) as { id: number; voting_ended_at: string | null } | undefined;
+    if (!row) return null;
+    if (row.voting_ended_at && Date.parse(row.voting_ended_at) < Date.parse(sentAt)) return null;
+    return row.id;
+  } catch {
+    return null; // a schema without these columns cannot be window-matched
+  }
 }
 
 export interface IngestResult {

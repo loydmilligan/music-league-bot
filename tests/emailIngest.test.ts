@@ -261,3 +261,51 @@ describe('ingestParsedEmail — user_voted', () => {
     expect(db.prepare('SELECT round_id FROM vote_events').get()).toEqual({ round_id: null });
   });
 });
+
+describe('ingestParsedEmail — person events on a round still titled TBD', () => {
+  function windowDb(): Database.Database {
+    const d = new Database(':memory:');
+    d.exec(`
+      CREATE TABLE leagues (id INTEGER PRIMARY KEY, slug TEXT, name TEXT);
+      CREATE TABLE seasons (id INTEGER PRIMARY KEY, league_id INTEGER, season_number INTEGER, status TEXT);
+      CREATE TABLE rounds (id INTEGER PRIMARY KEY, season_id INTEGER, ml_round_id TEXT UNIQUE, name TEXT, created_at TEXT,
+        spotify_playlist_url TEXT, round_started_at TEXT, voting_ended_at TEXT);
+      INSERT INTO leagues VALUES (1, 'boarz-ii-men', 'Boarz II Men'), (2, 'other', 'Other League');
+      INSERT INTO seasons VALUES (1, 1, 2, 'active'), (2, 2, 1, 'active');
+      INSERT INTO rounds (id, season_id, ml_round_id, name, created_at, round_started_at, voting_ended_at) VALUES
+        (5, 1, 'a5', 'Talent Borrows', '2026-01-01', '2026-11-03T06:00:00Z', '2026-11-10T07:30:00Z'),
+        (6, 1, 'a6', 'TBD',            '2026-01-01', '2026-11-10T07:30:00Z', NULL),
+        (7, 1, 'a7', 'More Cowbell!',  '2026-01-01', NULL, NULL),
+        -- other league, started later: must never be picked for league 1
+        (9, 2, 'b6', 'TBD',            '2026-01-01', '2026-11-12T00:00:00Z', NULL);
+    `);
+    ensureEmailSchema(d);
+    return d;
+  }
+  const at = (type: 'user_voted' | 'user_submitted', sentAt: string, name = 'Pat') =>
+    mkEmail({ type, sentAt, subject: 'Boarz II Men - x', leagueLabel: 'Boarz II Grumpy Old Men', roundName: 'Body of Work',
+      voterName: type === 'user_voted' ? name : null, submitterName: type === 'user_submitted' ? name : null });
+
+  it('a vote or submission during the latest started round lands on the TBD round', () => {
+    const d = windowDb();
+    ingestParsedEmail(d, at('user_voted', '2026-11-13T17:50:35.000Z'));
+    ingestParsedEmail(d, at('user_submitted', '2026-11-11T23:48:30.000Z'));
+    expect((d.prepare('SELECT round_id FROM vote_events').get() as { round_id: number }).round_id).toBe(6);
+    expect((d.prepare('SELECT round_id FROM submission_events').get() as { round_id: number }).round_id).toBe(6);
+  });
+
+  it('an event during an earlier round goes to that round, not the latest', () => {
+    const d = windowDb();
+    ingestParsedEmail(d, at('user_voted', '2026-11-08T10:00:00.000Z'));
+    expect((d.prepare('SELECT round_id FROM vote_events').get() as { round_id: number }).round_id).toBe(5);
+  });
+
+  it('stays unmapped when the nearest round already finished voting, or none had started', () => {
+    const d = windowDb();
+    d.prepare("UPDATE rounds SET voting_ended_at = '2026-11-12T00:00:00Z' WHERE id = 6").run();
+    ingestParsedEmail(d, at('user_voted', '2026-11-13T00:00:00.000Z'));
+    ingestParsedEmail(d, at('user_voted', '2026-10-01T00:00:00.000Z', 'Early'));
+    const rows = d.prepare('SELECT round_id FROM vote_events').all() as { round_id: number | null }[];
+    expect(rows.map(r => r.round_id)).toEqual([null, null]);
+  });
+});

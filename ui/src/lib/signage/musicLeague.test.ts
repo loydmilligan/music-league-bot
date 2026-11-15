@@ -187,6 +187,28 @@ it('voted reads vote_events when the table exists', () => {
   expect(buildSignage(db, NOW).seasons[0].rounds[0].voted).toEqual(['mara']);
 });
 
+it('submittedBy / votedBy list everyone by player name, first-seen order, curly apostrophes and unknown handles handled', () => {
+  const l = league('test-league', 'Test League');
+  const s = season(l, 1);
+  const r1 = round(s, 'r1', { name: 'One', num: 1 });
+  const pa = player('Alice Real'), pb = player('Bob Real'), pc = player('Cy Quiet');
+  [pa, pb, pc].forEach(p => join_(s, p));
+  competitor('alice_h', pa);
+  competitor('Bob’s Handle', pb); // curly apostrophe in the stored handle
+  competitor('cy', pc);
+  const sub = db.prepare('INSERT INTO submission_events (message_id, round_id, submitter_name, occurred_at) VALUES (?,?,?,?)');
+  sub.run('s1', r1, "bob's handle", '2026-11-02T00:00:00Z'); // straight apostrophe in the email
+  sub.run('s2', r1, 'ALICE_H', '2026-11-03T00:00:00Z');
+  sub.run('s3', r1, 'bob’s handle', '2026-11-04T00:00:00Z'); // pick change = duplicate
+  sub.run('s4', r1, 'Stranger  Danger', '2026-11-05T00:00:00Z'); // no player row
+  db.exec(`CREATE TABLE IF NOT EXISTS vote_events (message_id TEXT PRIMARY KEY, round_id INTEGER, voter_name TEXT NOT NULL, occurred_at TEXT NOT NULL)`);
+  db.prepare('INSERT INTO vote_events VALUES (?,?,?,?)').run('v1', r1, 'cy', '2026-11-06T00:00:00Z');
+  const [se] = buildSignage(db, NOW).seasons;
+  expect(se.players).toEqual(['Alice Real', 'Bob Real', 'Cy Quiet']);
+  expect(se.rounds[0].submittedBy).toEqual(['Bob Real', 'Alice Real', 'Stranger Danger']);
+  expect(se.rounds[0].votedBy).toEqual(['Cy Quiet']);
+});
+
 it('standings is the latest snapshot, null before round 1 ends', () => {
   const l = league('test-league', 'Test League');
   const s = season(l, 1);

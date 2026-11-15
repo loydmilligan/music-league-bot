@@ -13,9 +13,13 @@ export interface SignageResponse {
     league: { slug: string; name: string };
     season: number;
     members: string[];
+    /** Every player in the season, by name (the roster to diff `submittedBy` / `votedBy` against). */
+    players: string[];
     roundCount: number;
     rounds: { number: number; title: string; theme: string; revealed: boolean; submitBy: string | null; voteBy: string | null;
-              phase: SignagePhase; submitted: string[]; voted: string[] }[];
+              phase: SignagePhase; submitted: string[]; voted: string[];
+              /** Everyone with a User Submitted / User Voted email for the round, by player name, first-seen order. */
+              submittedBy: string[]; votedBy: string[] }[];
     standings: { afterRound: number; rows: { rank: number; prevRank: number | null; name: string; total: number; roundPoints: number; person: string | null }[] } | null;
     shortlist: { round: number; title: string; artist: string; rating: number | null }[];
   }[];
@@ -41,6 +45,38 @@ function readPeople(db: Database.Database): Map<number, string> {
       }
     }
   } catch { /* malformed row reads as an empty map */ }
+  return out;
+}
+
+/** Lowercase, straight apostrophes, single spaces: email handles carry curly quotes and stray whitespace. */
+function normName(n: string): string {
+  return n.replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Normalized Music League handle -> player name. Handles with no player row fall back to the raw handle. */
+function handleToPlayer(db: Database.Database): Map<string, string> {
+  const rows = db.prepare(
+    'SELECT c.name AS handle, p.name AS player FROM competitors c JOIN players p ON p.id = c.player_id',
+  ).all() as { handle: string; player: string }[];
+  return new Map(rows.map(r => [normName(r.handle), r.player]));
+}
+
+/** Everyone named in `table` for a round, resolved to player names, in first-seen order. Names only: no votes or songs. */
+function namesFromEvents(
+  db: Database.Database, table: 'submission_events' | 'vote_events', nameCol: string,
+  roundId: number, byHandle: Map<string, string>,
+): string[] {
+  const rows = db.prepare(
+    `SELECT ${nameCol} AS name FROM ${table} WHERE round_id = ? ORDER BY occurred_at, rowid`,
+  ).all(roundId) as { name: string }[];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rows) {
+    const key = normName(r.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(byHandle.get(key) ?? r.name.replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim());
+  }
   return out;
 }
 
@@ -96,6 +132,7 @@ export function buildSignage(db: Database.Database, nowMs: number, opts: Signage
   const people = readPeople(db);
   const surveyDir = opts.surveyDir ?? process.env.SURVEY_DATA_DIR;
   const hasVoteEvents = tableExists(db, 'vote_events');
+  const byHandle = handleToPlayer(db);
 
   const seasonRows = db.prepare(
     `SELECT s.id, s.season_number, s.managed_by, l.slug, l.name AS league_name
@@ -128,6 +165,8 @@ export function buildSignage(db: Database.Database, nowMs: number, opts: Signage
         submitBy: r.submissionDeadline, voteBy: r.votingDeadline, phase: toPhase(r.phase),
         submitted: peopleFromEvents(db, 'submission_events', 'submitter_name', r.id, people),
         voted: hasVoteEvents ? peopleFromEvents(db, 'vote_events', 'voter_name', r.id, people) : [],
+        submittedBy: namesFromEvents(db, 'submission_events', 'submitter_name', r.id, byHandle),
+        votedBy: hasVoteEvents ? namesFromEvents(db, 'vote_events', 'voter_name', r.id, byHandle) : [],
       };
     }).sort((a, b) => a.number - b.number);
 
@@ -137,6 +176,10 @@ export function buildSignage(db: Database.Database, nowMs: number, opts: Signage
       const p = people.get(m.player_id);
       if (p && !members.includes(p)) members.push(p);
     }
+
+    const players = (db.prepare(
+      'SELECT p.name FROM season_players sp JOIN players p ON p.id = sp.player_id WHERE sp.season_id = ? ORDER BY p.name',
+    ).all(s.id) as { name: string }[]).map(r => r.name);
 
     // Latest snapshot = the highest-numbered round of this season that has one.
     const snaps = db.prepare('SELECT DISTINCT round_id FROM season_standings WHERE season_id = ?').all(s.id) as { round_id: number }[];
@@ -167,6 +210,7 @@ export function buildSignage(db: Database.Database, nowMs: number, opts: Signage
       league: { slug: s.slug, name: s.league_name },
       season: s.season_number,
       members,
+      players,
       roundCount: rounds.length,
       rounds: rounds.map(({ id: _id, ...r }) => r),
       standings,
