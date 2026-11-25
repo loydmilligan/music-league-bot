@@ -22,6 +22,11 @@ describe('parseAwardCommand', () => {
     expect(parseAwardCommand('hba-2nd 7', P)).toEqual({ award: 'hba', kind: 'pick', place: 2, n: 7 });
     expect(parseAwardCommand('hba-second 7', P)).toEqual({ award: 'hba', kind: 'pick', place: 2, n: 7 });
     expect(parseAwardCommand('bbb-3 1', P)).toEqual({ award: 'bbb', kind: 'pick', place: 3, n: 1 });
+    expect(parseAwardCommand('hba-4 2', P)).toEqual({ award: 'hba', kind: 'pick', place: 4, n: 2 });
+    expect(parseAwardCommand('hba-4th 2', P)).toEqual({ award: 'hba', kind: 'pick', place: 4, n: 2 });
+    expect(parseAwardCommand('hba-fourth 2', P)).toEqual({ award: 'hba', kind: 'pick', place: 4, n: 2 });
+    expect(parseAwardCommand('hba 4', P)).toEqual({ award: 'hba', kind: 'choose', n: 4 }); // still a choice, not a place
+    expect(parseAwardCommand('hba-5 2', P)).toBeNull();
     expect(parseAwardCommand('bbb-3rd 1', P)).toEqual({ award: 'bbb', kind: 'pick', place: 3, n: 1 });
     expect(parseAwardCommand('bbb-third 1', P)).toEqual({ award: 'bbb', kind: 'pick', place: 3, n: 1 });
   });
@@ -50,7 +55,7 @@ describe('parseAwardCommand', () => {
   });
 
   it('returns null for non-matching text', () => {
-    expect(parseAwardCommand('bbb-4 1', P)).toBeNull();
+    expect(parseAwardCommand('bbb-5 1', P)).toBeNull();
     expect(parseAwardCommand('bbb-1', P)).toBeNull();
     expect(parseAwardCommand('bbb-1 x', P)).toBeNull();
     expect(parseAwardCommand('bbbx', P)).toBeNull();

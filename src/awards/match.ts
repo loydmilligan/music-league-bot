@@ -48,18 +48,45 @@ function findWa(db: Database.Database, who: string, text: string, ts: string): {
  * Find the group messages a forwarded text came from. Exact normalized match first;
  * a prefix match only when nothing is equal and the forward is long enough to mean something.
  */
-export function matchForward(db: Database.Database, text: string, groupName: string, sinceIso: string): Match[] {
+export function matchForward(db: Database.Database, text: string, groupName: string, sinceIso: string, untilIso?: string | null): Match[] {
   const target = norm(text);
   if (!target) return [];
-  const rows = db
+  const until = untilIso ? Date.parse(untilIso) : Infinity;
+  const rows = (db
     .prepare(`SELECT sender, text, ts FROM chat_messages WHERE group_name = ? AND ts >= ? ORDER BY ts ASC`)
-    .all(groupName, sinceIso) as { sender: string; text: string | null; ts: string }[];
+    .all(groupName, sinceIso) as { sender: string; text: string | null; ts: string }[])
+    .filter((r) => !(Date.parse(r.ts) >= until));
   const normed = rows.map((r) => ({ r, n: norm(r.text ?? '') }));
   let hits = normed.filter((x) => x.n === target);
   if (hits.length === 0 && target.length >= PREFIX_MIN) hits = normed.filter((x) => x.n.startsWith(target));
-  return hits.map(({ r }) => {
-    const who = cleanName(r.sender ?? '');
-    const { msgId, authorId } = findWa(db, who, r.text ?? '', r.ts);
-    return { who, authorId, text: r.text ?? '', ts: r.ts, msgId };
-  });
+  if (hits.length > 0) {
+    return hits.map(({ r }) => {
+      const who = cleanName(r.sender ?? '');
+      const { msgId, authorId } = findWa(db, who, r.text ?? '', r.ts);
+      return { who, authorId, text: r.text ?? '', ts: r.ts, msgId };
+    });
+  }
+  // The Pixel feed (chat_messages) can lag or miss a message; the bot sees every group message live.
+  return matchSeen(db, target, groupName, sinceIso, until);
+}
+
+interface SeenRow { msg_id: string; author_id: string | null; author_name: string | null; text: string | null; ts: string }
+
+/** Match against wa_messages: the bot's own index of messages it saw, with the text kept in full when known. */
+function matchSeen(db: Database.Database, target: string, groupName: string, sinceIso: string, until: number): Match[] {
+  let chatId: string | undefined;
+  try {
+    chatId = (db.prepare('SELECT chat_id FROM wa_messages WHERE chat_name = ? LIMIT 1').get(groupName) as { chat_id: string } | undefined)?.chat_id;
+  } catch { return []; }
+  if (!chatId) return [];
+  let rows: SeenRow[];
+  try {
+    rows = db.prepare('SELECT msg_id, author_id, author_name, COALESCE(full_text, snippet) AS text, ts FROM wa_messages WHERE chat_id = ? AND ts >= ? ORDER BY ts ASC').all(chatId, sinceIso) as SeenRow[];
+  } catch {
+    rows = db.prepare('SELECT msg_id, author_id, author_name, snippet AS text, ts FROM wa_messages WHERE chat_id = ? AND ts >= ? ORDER BY ts ASC').all(chatId, sinceIso) as SeenRow[];
+  }
+  const normed = rows.filter((r) => !(Date.parse(r.ts) >= until)).map((r) => ({ r, n: norm(r.text ?? ''), cut: (r.text ?? '').length >= 200 })).filter((x) => x.n !== '');
+  // A snippet is cut at 200 characters, so a longer forward may only match its start.
+  const hits = normed.filter((x) => x.n === target || (target.length >= PREFIX_MIN && x.n.startsWith(target)) || (x.cut && target.startsWith(x.n)));
+  return hits.map(({ r }) => ({ who: cleanName(r.author_name ?? ''), authorId: r.author_id, text: r.text ?? '', ts: r.ts, msgId: r.msg_id }));
 }

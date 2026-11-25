@@ -27,3 +27,13 @@ describe('fillPrompt', () => {
     expect(() => fillPrompt('{{P3_NAME}}', def, picks.slice(0, 2), avatarFor)).toThrow(PromptFieldMissing);
   });
 });
+
+describe('fillPrompt with four people', () => {
+  it('fills the fourth place too', () => {
+    const def = { name: 'Half Baked' } as never;
+    const c = (n: number) => ({ n, who: `Person ${n}`, authorId: null, text: `Line ${n}`, ts: '2026-11-04T20:30:00Z', msgId: null, reactions: null });
+    const { prompt, avatars } = fillPrompt('{{P1_NAME}}|{{P4_NAME}}|{{P4_TEXT}}|{{P4_TIME}}|{{P4_AVATAR}}', def, [c(1), c(2), c(3), c(4)], (w) => `${w}.png`);
+    expect(prompt).toBe('Person 1|Person 4|Line 4|12:30 PM|Person 4.png');
+    expect(avatars).toHaveLength(4);
+  });
+});

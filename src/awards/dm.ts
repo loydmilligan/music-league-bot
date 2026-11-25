@@ -1,16 +1,20 @@
 import type Database from 'better-sqlite3';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { WhatsAppMessage } from '../bot/handler.js';
 import { parseAwardCommand, type AwardCmd } from './commands.js';
 import { matchForward, type Match } from './match.js';
 import { awardLinks, buildCaption } from './caption.js';
 import { addCandidate, approve, chatId, nextApprover, pick, postedOk } from './model.js';
-import { fillPrompt } from './prompt.js';
+import { avatarFor, buildBrief, chosen, type PickDetail } from './brief.js';
 import { buildKitZip } from './kit.js';
 import type { GeneratePoster } from './generate.js';
-import { dayAt, postAtFor, targetRound, windowStartFor, type RoundInfo } from './schedule.js';
+import { dayAt, postAtFor, targetRound, windowEndFor, windowStartFor, type RoundInfo } from './schedule.js';
 import type { AwardStore } from './store.js';
+import { candidatesHtml, chunkCards, type CandidateCard } from './image.js';
+import { replyInfo } from '../storage/reactionsDb.js';
+import { loadHistory, loadScenarios, pickScenario, recordScenario, type Scenario } from './scenarios.js';
+import type { ReviewResult } from './review.js';
 import type { AwardDef, AwardRound, AwardsConfig, Candidate } from './types.js';
 
 export interface AwardDmDeps {
@@ -26,9 +30,13 @@ export interface AwardDmDeps {
   sendImage(to: string, file: string, caption: string): Promise<void>;
   /** Send a file as a document (the poster kit zip). */
   sendFile(to: string, file: string, caption: string): Promise<void>;
+  /** HTML to PNG. Absent = no candidate pictures, text only. */
+  screenshot?(html: string, outPath: string): Promise<unknown>;
   savePoster(award: string, roundId: number, media: { mimetype: string; data: string }): Promise<string>;
   /** Make a poster with an image model (prompt + reference image files). Absent = no generation. */
   generatePoster?: GeneratePoster;
+  /** Judge a generated poster's scene (awards with a scenario list). Absent = every poster is accepted. */
+  reviewPoster?(media: { mimetype: string; data: string }, truth: Scenario, all: Scenario[]): Promise<ReviewResult>;
   log(l: string): void;
 }
 
@@ -68,8 +76,8 @@ export function resetAwardDmState(): void {
   generating.clear();
 }
 
-const PLACE_NAME = { 1: 'First', 2: 'Second', 3: 'Third' } as const;
-const MEDAL = { 1: '🥇', 2: '🥈', 3: '🥉' } as const;
+const PLACE_NAME = { 1: 'First', 2: 'Second', 3: 'Third', 4: 'Fourth' } as const;
+const MEDAL = { 1: '🥇', 2: '🥈', 3: '🥉', 4: '🏅' } as const;
 
 const whenFmt = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Los_Angeles', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
@@ -84,8 +92,7 @@ const clip = (s: string, n: number): string => {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 };
 
-export const avatarFor = (config: AwardsConfig, who: string): string =>
-  config.avatars?.[who] ?? `${who.toLowerCase().replace(/\s+/g, '-')}.png`;
+export { avatarFor };
 
 /** What a command handler needs; Task 6 handlers take the same shape. */
 export interface AwardCtx {
@@ -97,21 +104,176 @@ export interface AwardCtx {
   reply(text: string): Promise<void>;
 }
 
+
+const CARDS_PER_IMAGE = 3;
+
+function nameOfId(db: Database.Database, id: string): string {
+  try {
+    const r = db.prepare('SELECT author_name FROM wa_messages WHERE author_id = ? AND author_name IS NOT NULL ORDER BY ts DESC LIMIT 1').get(id) as { author_name: string } | undefined;
+    if (r?.author_name) return r.author_name;
+  } catch { /* old table */ }
+  return '?';
+}
+
+/** Everything the picture shows about a candidate: live reactions, who it replied to, who replied to it. */
+export async function cardFor(deps: AwardDmDeps, cand: Candidate): Promise<CandidateCard> {
+  const named = (rx: { emoji: string; who: string[] }[]) => rx.map((r) => ({ emoji: r.emoji, who: r.who.map((id) => nameOfId(deps.db, id)) }));
+  let reactions: CandidateCard['reactions'] = cand.reactions ? named(cand.reactions) : null;
+  if (cand.msgId) {
+    let live: { emoji: string; who: string[] }[] | null = null;
+    try { live = await deps.readReactions(cand.msgId); } catch { /* fall through */ }
+    if (live && live.length > 0) reactions = named(live);
+    else {
+      const saved = dbReactions(deps.db, cand.msgId);
+      if (saved.length > 0) reactions = saved;
+      else if (live) reactions = [];
+    }
+  }
+  let info: ReturnType<typeof replyInfo> = { replyingTo: null, replies: [] };
+  if (cand.msgId) {
+    try { info = replyInfo(deps.db, cand.msgId); } catch { /* wa_messages without reply columns */ }
+  }
+  return {
+    n: cand.n, who: cand.who, ts: cand.ts, text: cand.text, linked: !!cand.msgId, reactions,
+    replyingTo: info.replyingTo ? { who: info.replyingTo.who, text: info.replyingTo.text, ts: info.replyingTo.ts } : null,
+    replies: info.replies.map((r) => ({ who: r.who, text: r.text, ts: r.ts })),
+  };
+}
+
+/** Reactions the bot recorded in chat_reactions (works when the live WhatsApp page no longer has the message). */
+function dbReactions(db: Database.Database, msgId: string): { emoji: string; who: string[] }[] {
+  try {
+    const rows = db.prepare('SELECT reaction, reactor_id, reactor_name FROM chat_reactions WHERE target_msg_id = ? AND removed = 0 ORDER BY ts ASC').all(msgId) as { reaction: string; reactor_id: string; reactor_name: string | null }[];
+    const by = new Map<string, string[]>();
+    for (const r of rows) {
+      const list = by.get(r.reaction) ?? [];
+      list.push(r.reactor_name || nameOfId(db, r.reactor_id));
+      by.set(r.reaction, list);
+    }
+    return [...by].map(([emoji, who]) => ({ emoji, who }));
+  } catch { return []; }
+}
+
+/** Send WhatsApp-style pictures of candidates. Best effort: a failure here never breaks the command. */
+async function sendCandidateImages(c: AwardCtx, cands: Candidate[], title: string): Promise<void> {
+  const { deps, def } = c;
+  if (!deps.screenshot || cands.length === 0) return;
+  const dir = path.join(deps.storeDir, 'output', 'cards');
+  try {
+    mkdirSync(dir, { recursive: true });
+    const cards: CandidateCard[] = [];
+    for (const x of cands) cards.push(await cardFor(deps, x));
+    const pages = chunkCards(cards, CARDS_PER_IMAGE);
+    for (const [i, page] of pages.entries()) {
+      const file = path.join(dir, `${def.key}-${Date.now()}-${i}.png`);
+      try {
+        await deps.screenshot(candidatesHtml(page, { title }), file);
+        const first = page[0].n;
+        const lastN = page[page.length - 1].n;
+        await deps.sendImage(c.msg.from, file, pages.length > 1 || cands.length > 1 ? `${def.name} candidates #${first}-#${lastN}` : `${def.name} candidate #${first}`);
+        deps.log(`[awards] candidate picture sent: ${def.key} #${first}-#${lastN}`);
+      } finally {
+        try { unlinkSync(file); } catch { /* already gone */ }
+      }
+    }
+  } catch (e) {
+    deps.log(`[awards] candidate picture failed: ${e instanceof Error ? e.name : 'error'}`);
+  }
+}
+
+const AWAIT_TTL_MS = 10 * 60_000;
+
+/** A forward whose message is not in the database yet. Kept in a file so a restart cannot lose it. */
+interface Awaiting { author: string; from: string; prefix: string; test: boolean; text: string; expiresAt: number }
+const awaitingFile = (deps: AwardDmDeps) => path.join(deps.storeDir, 'awaiting.json');
+function loadAwaiting(deps: AwardDmDeps): Awaiting[] {
+  try {
+    const d = JSON.parse(readFileSync(awaitingFile(deps), 'utf8')) as unknown;
+    return Array.isArray(d) ? (d as Awaiting[]) : [];
+  } catch { return []; }
+}
+function saveAwaiting(deps: AwardDmDeps, list: Awaiting[]): void {
+  writeFileSync(awaitingFile(deps), JSON.stringify(list), { mode: 0o600 });
+}
+const sameWait = (a: Awaiting, b: Awaiting) => a.author === b.author && a.prefix === b.prefix && a.test === b.test && a.text === b.text;
+
+function findMatches(c: AwardCtx, text: string): Match[] {
+  const { deps, def, round } = c;
+  return matchForward(deps.db, text, deps.groupName, windowStartFor(def, round, deps.now()), windowEndFor(def, round));
+}
+
+/** One or many matches: add the single one, or list them for the owner to choose. */
+async function resolveMatches(c: AwardCtx, matches: Match[], at: number): Promise<void> {
+  const { msg, deps, def } = c;
+  if (matches.length > 1) {
+    pending.set(`${msg.author}|${def.prefix}`, { matches, at });
+    const lines = matches.map((m, i) => `${i + 1}. ${m.who}, ${formatWhen(m.ts)}`);
+    return c.reply([`That text appears ${matches.length} times. Send ${def.prefix} 1…${def.prefix} ${matches.length} to choose:`, ...lines].join('\n'));
+  }
+  void deps;
+  return addMatch(c, matches[0]);
+}
+
 async function handleFlag(c: AwardCtx, cmd: AwardCmd & { kind: 'flag' }): Promise<void> {
-  const { msg, deps, config, def, round } = c;
+  const { msg, deps, def } = c;
   const fw = forwards.get(msg.author);
   if (!fw || deps.now().getTime() - fw.at > FORWARD_TTL_MS) {
     return c.reply(`Forward me the message first, then send ${def.prefix} within 2 minutes.`);
   }
-  const matches = matchForward(deps.db, fw.text, deps.groupName, windowStartFor(def, round, deps.now()));
-  if (matches.length === 0) return c.reply("Couldn't find that message in the group chat this round.");
-  if (matches.length > 1) {
-    pending.set(`${msg.author}|${def.prefix}`, { matches, at: fw.at });
-    const lines = matches.map((m, i) => `${i + 1}. ${m.who}, ${formatWhen(m.ts)}`);
-    return c.reply([`That text appears ${matches.length} times. Send ${def.prefix} 1…${def.prefix} ${matches.length} to choose:`, ...lines].join('\n'));
+  const matches = findMatches(c, fw.text);
+  deps.log(`[awards] flag ${def.key}: matches=${matches.length}`);
+  if (matches.length === 0) {
+    // The message may not have reached the database yet (the phone feed can lag, or the bot was restarting).
+    const w: Awaiting = { author: msg.author, from: msg.from, prefix: def.prefix, test: def.key.endsWith('-test'), text: fw.text, expiresAt: deps.now().getTime() + AWAIT_TTL_MS };
+    saveAwaiting(deps, [...loadAwaiting(deps).filter((x) => !sameWait(x, w)), w]);
+    return c.reply(WAIT_REPLY);
   }
   void cmd;
-  return addMatch(c, matches[0]);
+  return resolveMatches(c, matches, fw.at);
+}
+
+export const WAIT_REPLY = "Couldn't find that message in the group chat yet. I'll keep checking for 10 minutes and message you when it turns up.";
+
+/**
+ * Re-check forwards that could not be matched. Run on a short timer. Returns how many were resolved
+ * (added, or listed for a choice). Anything past its 10 minutes gets a "still couldn't find it" message.
+ */
+export async function retryAwaitingForwards(rawDeps: AwardDmDeps): Promise<number> {
+  const deps: AwardDmDeps = { ...rawDeps, isPerson: (a, ids) => rawDeps.isPerson(a, ids.map(chatId)) };
+  const list = loadAwaiting(deps);
+  if (list.length === 0) return 0;
+  let config: AwardsConfig;
+  try { config = deps.store.config(); } catch { return 0; }
+  const now = deps.now().getTime();
+  const keep: Awaiting[] = [];
+  let resolved = 0;
+  for (const w of list) {
+    try {
+      const real = config.awards.find((a) => a.prefix === w.prefix);
+      if (!real) continue;
+      const def = w.test ? testDef(real, w.author) : real;
+      const round = targetRound(deps.db, config.leagueId, def, deps.store.all(), deps.now());
+      const msg = { from: w.from, author: w.author } as unknown as WhatsAppMessage;
+      const c: AwardCtx = { msg, deps, config, def, round: round as RoundInfo, reply: (text) => deps.sendText(w.from, text) };
+      const matches = round ? findMatches(c, w.text) : [];
+      if (matches.length > 0) {
+        await c.reply('Found it.');
+        await resolveMatches(c, matches, now);
+        deps.log(`[awards] retry ${def.key}: matches=${matches.length}`);
+        resolved++;
+      } else if (now > w.expiresAt) {
+        await deps.sendText(w.from, `Still couldn't find that message in the group chat. Forward it again and send ${w.prefix} later, once it shows up.`);
+        deps.log(`[awards] retry ${def.key}: gave up`);
+      } else {
+        keep.push(w);
+      }
+    } catch (e) {
+      deps.log(`[awards] retry failed: ${e instanceof Error ? e.name : 'error'}`);
+      if (now <= w.expiresAt) keep.push(w);
+    }
+  }
+  saveAwaiting(deps, keep);
+  return resolved;
 }
 
 async function addMatch(c: AwardCtx, m: Match): Promise<void> {
@@ -125,7 +287,9 @@ async function addMatch(c: AwardCtx, m: Match): Promise<void> {
   const added = addCandidate(r, { who: m.who, authorId: m.authorId, text: m.text, ts: m.ts, msgId: m.msgId, reactions });
   if (added.duplicate) return c.reply(`Already a candidate: #${added.n} ${m.who}, ${formatWhen(m.ts)}`);
   deps.store.put(added.round);
-  return c.reply(`Added to ${def.name} candidates: #${added.n} ${m.who}, ${formatWhen(m.ts)}`);
+  await c.reply(`Added to ${def.name} candidates: #${added.n} ${m.who}, ${formatWhen(m.ts)}`);
+  const cand = added.round.candidates.find((x) => x.n === added.n);
+  if (cand) await sendCandidateImages(c, [cand], `${def.name} candidate`);
 }
 
 async function handleChoose(c: AwardCtx, cmd: AwardCmd & { kind: 'choose' }): Promise<void> {
@@ -146,7 +310,8 @@ async function handleList(c: AwardCtx): Promise<void> {
   const r = deps.store.get(def.key, round.roundId);
   if (r.candidates.length === 0) return c.reply(`No ${def.name} candidates yet.`);
   const lines = r.candidates.map((x) => `${x.n}. ${x.who} (${formatWhen(x.ts)}): ${clip(x.text, 160)}`);
-  return c.reply([`${def.name} candidates this round:`, ...lines].join('\n'));
+  await c.reply([`${def.name} candidates this round:`, ...lines].join('\n'));
+  await sendCandidateImages(c, r.candidates, `${def.name} candidates`);
 }
 
 async function handlePick(c: AwardCtx, cmd: AwardCmd & { kind: 'pick' }): Promise<void> {
@@ -179,7 +344,7 @@ async function handlePick(c: AwardCtx, cmd: AwardCmd & { kind: 'pick' }): Promis
   await c.reply(text);
 
   if (!res.complete) return;
-  const { promptMsg, avatarList, medals } = buildPrompt(c, next);
+  const { promptMsg, avatarList, medals } = await buildPrompt(c, next);
   const note = def.posterPendingNote ?? "Your poster is being made. You'll receive the draft poster here when it's ready.";
   if (def.genModel && deps.generatePoster) {
     await c.reply(`${def.name} is decided! ${medals}. ${note}`);
@@ -206,16 +371,34 @@ async function handlePick(c: AwardCtx, cmd: AwardCmd & { kind: 'pick' }): Promis
   await sendKit(c, next, promptMsg, avatarList);
 }
 
-function buildPrompt(c: AwardCtx, r: AwardRound): { promptMsg: string; avatarList: string[]; medals: string } {
+/** The reply each pick answered and its reactions, for the poster cards. Best effort: missing data means no extra lines. */
+async function pickDetails(deps: AwardDmDeps, r: AwardRound): Promise<Record<number, PickDetail>> {
+  const out: Record<number, PickDetail> = {};
+  let picks: Candidate[];
+  try { picks = chosen(r); } catch { return out; }
+  for (const cand of picks) {
+    try {
+      const card = await cardFor(deps, cand);
+      out[cand.n] = {
+        quote: card.replyingTo && card.replyingTo.text ? { who: card.replyingTo.who, text: card.replyingTo.text } : null,
+        reactions: (card.reactions ?? []).map((x) => ({ emoji: x.emoji, count: x.who.length })),
+      };
+    } catch { /* skip this card's extras */ }
+  }
+  return out;
+}
+
+async function buildPrompt(c: AwardCtx, r: AwardRound): Promise<{ promptMsg: string; avatarList: string[]; medals: string }> {
   const { deps, config, def } = c;
-  const picks = ([1, 2, 3] as const).map((p) => r.candidates.find((x) => x.n === r.picks[p])!);
-  const medals = picks.map((p, i) => `${MEDAL[(i + 1) as 1 | 2 | 3]} ${p.who}`).join(' ');
+  const picks = chosen(r);
+  const medals = picks.map((p, i) => `${MEDAL[(i + 1) as 1 | 2 | 3 | 4]} ${p.who}`).join(' ');
   let avatarList = picks.map((p) => avatarFor(config, p.who));
   try {
-    const tpl = readFileSync(path.join(deps.storeDir, 'kits', def.promptTemplate), 'utf8');
-    const filled = fillPrompt(tpl, def, picks, (w) => avatarFor(config, w));
-    avatarList = filled.avatars;
-    return { promptMsg: filled.prompt, avatarList, medals };
+    const scenario = r.scenario ? (loadScenarios(deps.storeDir, def.key).find((s) => s.id === r.scenario) ?? null) : null;
+    const brief = buildBrief({ storeDir: deps.storeDir, def, config, round: r, scenario, details: await pickDetails(deps, r) });
+    if (brief.droppedFourth) deps.log(`[awards] no four-person template for ${def.key}; the fourth pick is left out of the brief`);
+    avatarList = brief.avatars;
+    return { promptMsg: brief.prompt, avatarList, medals };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     deps.log(`[awards] prompt build failed for ${def.key}: ${reason}`);
@@ -246,11 +429,56 @@ async function sendKit(c: AwardCtx, r: AwardRound, prompt: string, avatars: stri
 async function handOff(c: AwardCtx, r: AwardRound, why: string): Promise<void> {
   const { deps, def } = c;
   if (!def.posterMaker) return;
-  const { promptMsg, avatarList, medals } = buildPrompt(c, r);
+  const { promptMsg, avatarList, medals } = await buildPrompt(c, r);
   const to = chatId(def.posterMaker);
   await deps.sendText(to, `${why} ${medals}. Make the poster, then send it with the caption "${def.prefix} poster". Prompt below; attach: ${avatarList.join(', ')}.`);
   await deps.sendText(to, promptMsg);
   await sendKit(c, r, promptMsg, avatarList, to);
+}
+
+
+const MAX_SCENE_ATTEMPTS = 3;
+
+/**
+ * Generate the poster image. For an award with a scenario list, each attempt draws a random scene (not one
+ * already tried, not a recent one), generates, and has the reviewers try to name the scene; a poster that
+ * is neither recognised nor clearly a weed poster is dropped and another scene is tried. After three
+ * rejections this returns null, so the caller treats it like a failed generation and hands off to the
+ * poster maker. A redo with a comment keeps the scene it already had; a plain redo draws a new one.
+ */
+async function makePoster(
+  c: AwardCtx,
+  r: AwardRound,
+  comment: string | null,
+): Promise<{ media: { mimetype: string; data: string }; scenario: Scenario | null } | null> {
+  const { deps, def } = c;
+  const scenarios = loadScenarios(deps.storeDir, def.key);
+  const tried: string[] = [];
+  const details = await pickDetails(deps, r);
+  const attempts = scenarios.length > 0 ? MAX_SCENE_ATTEMPTS : 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const kept = attempt === 1 && comment ? scenarios.find((s) => s.id === r.scenario) : undefined;
+    const scenario = scenarios.length === 0 ? null : (kept ?? pickScenario(scenarios, { exclude: tried, recent: loadHistory(deps.storeDir, def.key) }));
+    const brief = buildBrief({ storeDir: deps.storeDir, def, config: c.config, round: r, scenario, details });
+    if (brief.droppedFourth) deps.log(`[awards] no four-person template for ${def.key}; the fourth pick is left out of the poster`);
+    const prompt = comment ? `${brief.prompt}\n\n## Changes requested\n\n${comment}\n\nKeep everything else as the brief says.` : brief.prompt;
+    const media = await deps.generatePoster!(def.genModel!, prompt, brief.attach);
+    if (!scenario || !deps.reviewPoster) return { media, scenario };
+    let verdict: ReviewResult;
+    try {
+      verdict = await deps.reviewPoster(media, scenario, scenarios);
+    } catch (e) {
+      deps.log(`[awards] poster review unavailable for ${def.key}: ${e instanceof Error ? e.name : 'error'}; accepting`);
+      verdict = { pass: true, valid: 0, correct: 0, weed: 0, votes: [] };
+    }
+    deps.log(`[awards] poster review ${def.key} scene=${scenario.id} attempt=${attempt}: named it ${verdict.correct}/${verdict.valid}, weed clear ${verdict.weed}/${verdict.valid} -> ${verdict.pass ? 'offer' : 'reject'}`);
+    if (verdict.pass) {
+      try { recordScenario(deps.storeDir, def.key, scenario.id); } catch { /* history is a nicety */ }
+      return { media, scenario };
+    }
+    tried.push(scenario.id);
+  }
+  return null;
 }
 
 /**
@@ -267,22 +495,24 @@ async function generate(c: AwardCtx, comment: string | null): Promise<boolean> {
   }
   generating.add(key);
   try {
+    // Picks can change while the poster is being made (a fourth pick arriving just after the third), so a
+    // poster made from stale picks is dropped and made again from the new ones.
+    for (let pass = 0; pass < 3; pass++) {
     const r0 = deps.store.get(def.key, round.roundId);
     if (!decided(r0)) return true;
-    const kitsDir = path.join(deps.storeDir, 'kits');
-    const tpl = readFileSync(path.join(kitsDir, def.promptTemplate), 'utf8');
-    const picks = ([1, 2, 3] as const).map((p) => r0.candidates.find((x) => x.n === r0.picks[p])!);
-    const { prompt: base, avatars } = fillPrompt(tpl, def, picks, (w) => avatarFor(c.config, w));
-    // The brief lists its images as style reference, then the LEFT (2nd), CENTER (1st), RIGHT (3rd) faces.
-    const files = [path.join(kitsDir, `${def.key}-style-reference.png`), ...[avatars[1], avatars[0], avatars[2]].map((a) => path.join(kitsDir, 'avatars', a))];
-    const prompt = comment ? `${base}\n\n## Changes requested\n\n${comment}\n\nKeep everything else as the brief says.` : base;
-    const media = await deps.generatePoster(def.genModel, prompt, files);
+    const made = await makePoster(c, r0, comment);
+    if (!made) return false;
+    const { media, scenario } = made;
+    // If the picks changed while the poster was being made, don't even save it; go round again with the new ones.
+    const pre = deps.store.get(def.key, round.roundId);
+    if (!postedOk(pre) && decided(pre) && JSON.stringify(pre.picks) !== JSON.stringify(r0.picks)) continue;
     const file = await deps.savePoster(def.key, round.roundId, media);
     // Re-read after the awaits; drop the poster if the picks changed or the round posted meanwhile.
     const fresh = deps.store.get(def.key, round.roundId);
-    if (postedOk(fresh) || !decided(fresh) || JSON.stringify(fresh.picks) !== JSON.stringify(r0.picks)) return true;
+    if (postedOk(fresh) || !decided(fresh)) return true;
+    if (JSON.stringify(fresh.picks) !== JSON.stringify(r0.picks)) continue;
     const { approvedAt: _a, ...rest } = fresh;
-    const next: AwardRound = { ...rest, poster: file, approvals: [] };
+    const next: AwardRound = { ...rest, poster: file, approvals: [], ...(scenario ? { scenario: scenario.id } : {}) };
     deps.store.put(next);
     const first = nextApprover(def, next);
     if (!slugFor(deps.db, round.roundId)) {
@@ -295,6 +525,8 @@ async function generate(c: AwardCtx, comment: string | null): Promise<boolean> {
       ? `Want changes? Send "${def.prefix} redo" and what to change, e.g. "${def.prefix} redo make the smoke thicker". ${left} redo${left === 1 ? '' : 's'} left.`
       : `Want changes? Send "${def.prefix} redo" and what to change; ${def.posterMaker ? nameOf(c.config, def.posterMaker) : 'the admin'} has to OK it.`;
     for (const o of def.owners) await deps.sendText(chatId(o), hint);
+    return true;
+    }
     return true;
   } catch (err) {
     deps.log(`[awards] generate failed for ${def.key}: ${err instanceof Error ? err.message : 'error'}`);
@@ -349,7 +581,7 @@ async function handleRedo(c: AwardCtx, cmd: AwardCmd & { kind: 'redo' }): Promis
 async function handleKit(c: AwardCtx): Promise<void> {
   const r = c.deps.store.get(c.def.key, c.round.roundId);
   if (!decided(r)) return c.reply('Pick all three places first.');
-  const { promptMsg, avatarList } = buildPrompt(c, r);
+  const { promptMsg, avatarList } = await buildPrompt(c, r);
   await sendKit(c, r, promptMsg, avatarList);
 }
 
@@ -388,9 +620,10 @@ async function sendPreview(c: AwardCtx, r: AwardRound, to: string): Promise<void
   const target = chatId(to);
   await c.deps.sendImage(target, r.poster, caption);
   const when = postInstant(c);
-  await c.deps.sendText(target, when
+  const scene = r.scenario ? loadScenarios(c.deps.storeDir, c.def.key).find((s) => s.id === r.scenario)?.name : undefined;
+  await c.deps.sendText(target, (scene ? `Scene: ${scene}. ` : '') + (when
     ? `Reply "approve" to post this at 08:00 on ${formatDay(when)}.`
-    : `It's too late to post this round's ${c.def.name}; approving won't post it.`);
+    : `It's too late to post this round's ${c.def.name}; approving won't post it.`));
 }
 
 async function handlePoster(c: AwardCtx): Promise<void> {
@@ -477,6 +710,7 @@ export async function handleAwardDm(msg: WhatsAppMessage, rawDeps: AwardDmDeps):
       for (const d of config.awards) if (await deps.isPerson(author, d.owners)) owned.push(d);
       if (owned.length === 0) return false;
       forwards.set(msg.author, { text: msg.body, at: deps.now().getTime() });
+      deps.log(`[awards] forward remembered for ${owned.map((d) => d.key).join(',')}`);
       const auto = owned.length === 1 && owned[0].autoFlag ? owned[0] : null;
       if (!auto) return true;
       // Auto-flag: the forward itself is the command.
@@ -565,7 +799,13 @@ export async function handleAwardDm(msg: WhatsAppMessage, rawDeps: AwardDmDeps):
     }
     const def = testing(deps, realDef.key, author) ? testDef(realDef, author) : realDef;
     const makerCmd = (cmd.kind === 'poster' || cmd.kind === 'kit' || cmd.kind === 'redo') && !!def.posterMaker;
-    if (!(await deps.isPerson(author, def.owners)) && !(makerCmd && (await deps.isPerson(author, [def.posterMaker!])))) return false;
+    // Approvers may read the candidate list (read-only); everything else stays owner/maker only.
+    const approverRead = cmd.kind === 'list' && (await approverOf(deps, author, def));
+    if (
+      !(await deps.isPerson(author, def.owners)) &&
+      !(makerCmd && (await deps.isPerson(author, [def.posterMaker!]))) &&
+      !approverRead
+    ) return false;
     const round = targetRound(deps.db, config.leagueId, def, deps.store.all(), deps.now());
     if (cmd.kind === 'poster' && !(msg.hasMedia && msg.downloadMedia)) return false;
     if (!round) {

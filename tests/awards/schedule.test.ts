@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
-import { dayAt, postAtFor, targetRound, windowStartFor } from '../../src/awards/schedule.js';
+import { dayAt, postAtFor, targetRound, windowEndFor, windowStartFor } from '../../src/awards/schedule.js';
 import type { AwardDef, AwardRound } from '../../src/awards/types.js';
 
 describe('dayAt', () => {
@@ -101,4 +101,23 @@ describe('windowStartFor', () => {
   const now = new Date('2026-11-10T12:00:00Z');
   it('round', () => expect(windowStartFor(def('round'), round, now)).toBe('2026-10-03T20:00:00Z'));
   it('7d', () => expect(windowStartFor(def('7d'), round, now)).toBe('2026-11-03T12:00:00.000Z'));
+});
+
+describe('week window (award day minus 7 days, up to the award day)', () => {
+  // Boarz R5: released 2026-11-10 23:46 PST -> HBA day 6 = Mon 2026-11-16 08:00 PST.
+  const def = { window: 'week', day: 6 } as AwardDef;
+  const released = { roundId: 171, releasedAt: '2026-11-11T07:46:15Z', windowStart: '2026-11-03T07:44:07Z' };
+  const now = new Date('2026-11-12T08:00:00Z');
+  it('starts the Monday 08:00 before the award', () =>
+    expect(windowStartFor(def, released, now)).toBe('2026-11-09T16:00:00.000Z'));
+  it('ends at the award post time (Sunday night is in, Monday 08:00 is out)', () =>
+    expect(windowEndFor(def, released)).toBe('2026-11-16T16:00:00.000Z'));
+  it('unreleased round: starts at the previous round\'s award time, no end yet', () => {
+    const next = { roundId: 172, releasedAt: null, windowStart: '2026-11-11T07:46:15Z' };
+    expect(windowStartFor(def, next, now)).toBe('2026-11-16T16:00:00.000Z');
+    expect(windowEndFor(def, next)).toBeNull();
+  });
+  it('other windows have no end', () => {
+    expect(windowEndFor({ window: 'round', day: 6 } as AwardDef, released)).toBeNull();
+  });
 });

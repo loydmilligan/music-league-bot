@@ -58,6 +58,12 @@ export function ensureSeenTables(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_chat_reactions_group_ts ON chat_reactions(group_name, ts);
   `);
+  // Reply capture + untruncated text (added after the table existed in the wild).
+  const cols = new Set((db.prepare('PRAGMA table_info(wa_messages)').all() as { name: string }[]).map((c) => c.name));
+  for (const c of ['full_text', 'quoted_stanza', 'quoted_author_id', 'quoted_text']) {
+    if (!cols.has(c)) db.exec(`ALTER TABLE wa_messages ADD COLUMN ${c} TEXT`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_quoted ON wa_messages(quoted_stanza)');
 }
 
 /**
@@ -87,16 +93,27 @@ export interface SeenMessage {
   authorName: string | null;
   text: string;
   ts: string;
+  /** Bare WhatsApp id of the message this one replies to (the part between chat and participant). */
+  quotedStanza?: string | null;
+  quotedAuthorId?: string | null;
+  quotedText?: string | null;
 }
 
 /** Index a message the bot saw, and fill in names on reactions that predate it. */
 export function recordSeenMessage(m: SeenMessage): void {
   const db = getDb();
   db.prepare(
-    `INSERT INTO wa_messages (msg_id, chat_id, chat_name, author_id, author_name, snippet, ts)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(msg_id) DO NOTHING`,
-  ).run(m.msgId, m.chatId, m.chatName, m.authorId, m.authorName, m.text.slice(0, 200), m.ts);
+    `INSERT INTO wa_messages (msg_id, chat_id, chat_name, author_id, author_name, snippet, ts, full_text, quoted_stanza, quoted_author_id, quoted_text)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(msg_id) DO UPDATE SET
+       full_text        = COALESCE(wa_messages.full_text, excluded.full_text),
+       quoted_stanza    = COALESCE(wa_messages.quoted_stanza, excluded.quoted_stanza),
+       quoted_author_id = COALESCE(wa_messages.quoted_author_id, excluded.quoted_author_id),
+       quoted_text      = COALESCE(wa_messages.quoted_text, excluded.quoted_text)`,
+  ).run(
+    m.msgId, m.chatId, m.chatName, m.authorId, m.authorName, m.text.slice(0, 200), m.ts,
+    m.text || null, m.quotedStanza ?? null, m.quotedAuthorId ?? null, m.quotedText ?? null,
+  );
   if (m.authorId && m.authorName) {
     db.prepare(`UPDATE chat_reactions SET reactor_name = ? WHERE reactor_id = ? AND reactor_name IS NULL`).run(
       m.authorName,
@@ -161,4 +178,43 @@ export function recordReaction(r: SeenReaction): void {
     target?.snippet ?? null,
     r.ts,
   );
+}
+
+/** The bare id inside a serialized message id: "false_<chat>_<ID>_<participant>" -> "<ID>". */
+export function stanzaOf(msgId: string): string | null {
+  const parts = msgId.split('_');
+  return parts.length >= 3 ? parts[2] : null;
+}
+
+export interface ReplyRef { msgId: string | null; who: string; authorId: string | null; text: string; ts: string | null }
+export interface ReplyInfo {
+  /** The message this one replied to (null when it is not a reply, or the original was never seen). */
+  replyingTo: ReplyRef | null;
+  /** Messages that replied to this one, oldest first. */
+  replies: ReplyRef[];
+}
+
+/** Who replied to a message, and what it replied to. Reads wa_messages only. */
+export function replyInfo(db: Database.Database, msgId: string): ReplyInfo {
+  const stanza = stanzaOf(msgId);
+  const row = db
+    .prepare('SELECT quoted_stanza, quoted_author_id, quoted_text FROM wa_messages WHERE msg_id = ?')
+    .get(msgId) as { quoted_stanza: string | null; quoted_author_id: string | null; quoted_text: string | null } | undefined;
+  let replyingTo: ReplyRef | null = null;
+  if (row?.quoted_stanza) {
+    const orig = db
+      .prepare(`SELECT msg_id, author_id, author_name, COALESCE(full_text, snippet) AS text, ts FROM wa_messages WHERE msg_id LIKE ? ESCAPE '\\' LIMIT 1`)
+      .get(`%\\_${row.quoted_stanza.replace(/[%_\\]/g, '\\$&')}\\_%`) as { msg_id: string; author_id: string | null; author_name: string | null; text: string | null; ts: string } | undefined;
+    replyingTo = orig
+      ? { msgId: orig.msg_id, who: orig.author_name ?? '', authorId: orig.author_id, text: orig.text ?? '', ts: orig.ts }
+      : { msgId: null, who: '', authorId: row.quoted_author_id, text: row.quoted_text ?? '', ts: null };
+  }
+  const replies = stanza
+    ? (db
+        .prepare(`SELECT msg_id, author_id, author_name, COALESCE(full_text, snippet) AS text, ts FROM wa_messages WHERE quoted_stanza = ? ORDER BY ts ASC`)
+        .all(stanza) as { msg_id: string; author_id: string | null; author_name: string | null; text: string | null; ts: string }[]).map((r) => ({
+        msgId: r.msg_id, who: r.author_name ?? '', authorId: r.author_id, text: r.text ?? '', ts: r.ts,
+      }))
+    : [];
+  return { replyingTo, replies };
 }

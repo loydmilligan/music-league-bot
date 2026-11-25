@@ -295,3 +295,47 @@ describe('makeRecapUrlFor', () => {
     expect(await boom('2026-11-04')).toBeNull();
   });
 });
+
+describe('hand-written caption and explicit post time', () => {
+  const COPY = 'Weekly digest - https://example/d2/x/\n\n....But first\n\nhand written copy\n\n- CJ Wookie';
+  it('posts the caption stored on the round, not the built one', async () => {
+    seedRound({ caption: COPY });
+    clock = at(D1_0800);
+    await tick();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].caption).toBe(COPY);
+  });
+
+  it('waits for an explicit postAt, then posts exactly once', async () => {
+    seedRound({ caption: COPY, postAt: '2026-11-04T16:30:00.000Z' });
+    clock = at('2026-11-04T16:29:00Z');
+    await tick();
+    expect(sends).toHaveLength(0); // the normal 08:00 time has passed, but this round says 08:30
+    clock = at('2026-11-04T16:30:30Z');
+    await tick();
+    await tick();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].to).toBe(GROUP);
+    expect(sends[0].mayPostInside).toBe(true);
+  });
+
+  it('an explicit postAt after the usual cut-off still posts (within the 3 hour grace), and a long-missed one is skipped', async () => {
+    seedRound({ postAt: '2026-11-06T16:30:00.000Z', approvedAt: '2026-11-03T22:00:00Z' });
+    clock = at('2026-11-06T16:31:00Z');
+    await tick();
+    expect(sends).toHaveLength(1);
+    store.put({ ...store.get('bbb', 7), postedAt: undefined, sentAt: undefined } as never);
+    sends = [];
+    clock = at('2026-11-06T20:00:00Z'); // 3.5 h after postAt
+    await tick();
+    expect(sends).toHaveLength(0);
+    expect(store.get('bbb', 7).skipped).toBeDefined();
+  });
+
+  it('ignores an unparseable postAt and uses the usual rule', async () => {
+    seedRound({ postAt: 'not a date' });
+    clock = at(D1_0800);
+    await tick();
+    expect(sends).toHaveLength(1);
+  });
+});

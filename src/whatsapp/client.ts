@@ -49,6 +49,21 @@ export function serializeMsgId(id: unknown): string | null {
 }
 
 /**
+ * Which message a reply points at, from the plain _data envelope (getQuotedMessage() needs the
+ * broken Store). Returns only the reply fields; empty when the message is not a reply.
+ */
+export function quoteOf(d: Record<string, unknown> | undefined): { quotedStanza?: string; quotedAuthorId?: string; quotedText?: string } {
+  if (!d) return {};
+  const stanza = typeof d.quotedStanzaID === 'string' && d.quotedStanzaID ? d.quotedStanzaID : undefined;
+  if (!stanza) return {};
+  const qp = d.quotedParticipant as { _serialized?: string } | string | undefined;
+  const author = typeof qp === 'string' ? qp : qp?._serialized;
+  const qm = d.quotedMsg as { caption?: string; body?: string } | undefined;
+  const text = qm?.caption || qm?.body || undefined;
+  return { quotedStanza: stanza, ...(author ? { quotedAuthorId: author } : {}), ...(text ? { quotedText: text.slice(0, 500) } : {}) };
+}
+
+/**
  * A WhatsApp user id (wid) as "user@server". Ids arrive as strings or as
  * objects whose serialized form is `_serialized`, or `$1` in this minified
  * build, or only `user` + `server` parts.
@@ -263,7 +278,9 @@ export function createClient(onMessage: (msg: WhatsAppMessage) => Promise<void>)
       try {
         const d = (raw as { _data?: { notifyName?: string } })._data ?? {};
         const msgId = serializeMsgId(raw.id) ?? serializeMsgId((raw as { _data?: { id?: unknown } })._data?.id);
+        const q = quoteOf((raw as { _data?: Record<string, unknown> })._data);
         if (msgId) recordSeenMessage({
+          ...q,
           msgId,
           chatId,
           chatName: chatName === chatId ? null : chatName,

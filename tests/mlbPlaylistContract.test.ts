@@ -71,7 +71,7 @@ describe('the public host proxies playlist and survey APIs', () => {
   });
 
   it('still serves every namespace that shipped before it', () => {
-    for (const route of ['/d/*', '/_media/*', '/_bside/*', '/p/*']) {
+    for (const route of ['/d/*', '/_media/*', '/_bside/*', '/p/*', '/tools/*']) {
       expect(caddy, `lost the ${route} namespace`).toContain(`handle ${route}`);
     }
   });

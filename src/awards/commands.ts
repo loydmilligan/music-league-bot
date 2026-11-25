@@ -1,7 +1,7 @@
 export type AwardCmd =
   | { award: string; kind: 'flag' }
   | { award: string; kind: 'list' }
-  | { award: string; kind: 'pick'; place: 1 | 2 | 3; n: number }
+  | { award: string; kind: 'pick'; place: 1 | 2 | 3 | 4; n: number }
   | { award: string; kind: 'choose'; n: number }
   | { award: string; kind: 'poster' }
   | { award: string; kind: 'kit' }
@@ -9,10 +9,11 @@ export type AwardCmd =
   | { award: string; kind: 'test'; action: 'on' | 'off' | 'reset' | 'status' }
   | { award: string | null; kind: 'approve' };
 
-const PLACE_WORDS: Record<string, 1 | 2 | 3> = {
+const PLACE_WORDS: Record<string, 1 | 2 | 3 | 4> = {
   '1': 1, '1st': 1, first: 1,
   '2': 2, '2nd': 2, second: 2,
   '3': 3, '3rd': 3, third: 3,
+  '4': 4, '4th': 4, fourth: 4,
 };
 
 function escapeRe(s: string): string {
@@ -35,7 +36,7 @@ export function parseAwardCommand(text: string, prefixes: string[]): AwardCmd | 
   if (test) return { award: test[1].toLowerCase(), kind: 'test', action: (test[2]?.toLowerCase() as 'on' | 'off' | 'reset' | undefined) ?? 'status' };
 
   const alt = [...prefixes].sort((a, b) => b.length - a.length).map(escapeRe).join('|');
-  const m = new RegExp(`^(${alt})(?:(-(1st|1|first|2nd|2|second|3rd|3|third)\\s+(\\d+))|\\s+(candidates|poster|kit|approve|\\d+)|)$`).exec(t);
+  const m = new RegExp(`^(${alt})(?:(-(1st|1|first|2nd|2|second|3rd|3|third|4th|4|fourth)\\s+(\\d+))|\\s+(candidates|poster|kit|approve|\\d+)|)$`).exec(t);
   if (!m) return null;
 
   const award = m[1];

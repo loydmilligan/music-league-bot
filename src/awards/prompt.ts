@@ -17,18 +17,20 @@ function laTime(ts: string): string {
 }
 
 /**
- * Fills `{{FIELD}}` placeholders. Fields: AWARD_NAME, and for place k in 1..3
- * Pk_NAME, Pk_TEXT, Pk_TIME, Pk_AVATAR. Any placeholder with no value throws.
+ * Fills `{{FIELD}}` placeholders. Fields: AWARD_NAME, and for place k in 1..4
+ * Pk_NAME, Pk_TEXT, Pk_TIME, Pk_AVATAR, plus anything in `extra` (e.g. SCENE).
+ * Any placeholder with no value throws.
  */
 export function fillPrompt(
   template: string,
   def: AwardDef,
   picks: Candidate[],
   avatarFor: (who: string) => string,
+  extra: Record<string, string> = {},
 ): { prompt: string; avatars: string[] } {
-  const values: Record<string, string> = { AWARD_NAME: def.name };
+  const values: Record<string, string> = { AWARD_NAME: def.name, ...extra };
   const avatars: string[] = [];
-  picks.slice(0, 3).forEach((c, i) => {
+  picks.slice(0, 4).forEach((c, i) => {
     const k = i + 1;
     const avatar = avatarFor(c.who);
     avatars.push(avatar);

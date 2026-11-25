@@ -6,7 +6,7 @@ export interface AwardDef {
   owners: string[];
   approvers: string[];
   day: number;
-  window: 'round' | '7d';
+  window: 'round' | '7d' | 'week';
   promptTemplate: string;
   /** Flag an owner's text forward straight away, with no follow-up prefix message. Only used when the sender owns just this award. */
   autoFlag?: boolean;
@@ -18,6 +18,8 @@ export interface AwardDef {
   genModel?: string;
   /** Redos an owner may run per round before each further redo needs the posterMaker's OK. Default 2. */
   ownerRegens?: number;
+  /** OpenRouter vision models that review a generated poster's scene. Default: three cheap ones. */
+  reviewModels?: string[];
 }
 
 export interface AwardsConfig {
@@ -48,7 +50,8 @@ export interface AwardRound {
   award: string;
   roundId: number;
   candidates: Candidate[];
-  picks: { 1?: number; 2?: number; 3?: number };
+  /** Places 1-3 decide the award; place 4 is an optional second honorable mention. */
+  picks: { 1?: number; 2?: number; 3?: number; 4?: number };
   decidedAt?: string;
   poster?: string;
   approvals: string[];
@@ -62,6 +65,12 @@ export interface AwardRound {
   skipped?: string;
   /** Owner redos used this round. */
   regens?: number;
+  /** Id of the scene the current poster shows (awards with a scenario list). */
+  scenario?: string;
+  /** The post's exact text, used instead of the built caption (hand-written copy). */
+  caption?: string;
+  /** An explicit post time (ISO), used instead of the usual award-day 08:00 rule. */
+  postAt?: string;
   /** An owner redo past the limit, waiting for the posterMaker's OK. */
   redoRequest?: { comment: string | null; at: string };
 }

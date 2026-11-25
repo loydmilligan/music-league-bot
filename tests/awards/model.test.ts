@@ -92,3 +92,29 @@ describe('approvals', () => {
     expect(approve(def, { ...withN(3), poster: 'p.png' }, 'conor').error).toBe('not-decided');
   });
 });
+
+describe('a fourth place (second honorable mention)', () => {
+  const base = (): AwardRound => ({
+    award: 'hba', roundId: 1, picks: {}, approvals: [],
+    candidates: [1, 2, 3, 4, 5].map((n) => ({ n, who: `P${n}`, authorId: null, text: `t${n}`, ts: '2026-11-01T00:00:00Z', msgId: null, reactions: null })),
+  });
+  it('is optional: three places already complete a round, a fourth does not change that', () => {
+    let r = base();
+    for (const [pl, n] of [[1, 3], [2, 4], [3, 5]] as const) r = pick(r, pl, n).round;
+    expect(pick(r, 3, 5).complete).toBe(true);
+    const withFourth = pick(r, 4, 1);
+    expect(withFourth.complete).toBe(true);
+    expect(withFourth.round.picks).toEqual({ 1: 3, 2: 4, 3: 5, 4: 1 });
+  });
+  it('only a fourth with no other three is not complete', () => {
+    expect(pick(base(), 4, 1).complete).toBe(false);
+  });
+  it('moving a candidate into fourth place empties the place it held', () => {
+    let r = base();
+    for (const [pl, n] of [[1, 3], [2, 4], [3, 5]] as const) r = pick(r, pl, n).round;
+    const moved = pick(r, 4, 5);
+    expect(moved.cleared).toBe(3);
+    expect(moved.round.picks).toEqual({ 1: 3, 2: 4, 4: 5 });
+    expect(moved.complete).toBe(false);
+  });
+});

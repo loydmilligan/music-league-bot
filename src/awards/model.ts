@@ -1,6 +1,6 @@
 import type { AwardDef, AwardRound, Candidate } from './types.js';
 
-type Place = 1 | 2 | 3;
+type Place = 1 | 2 | 3 | 4;
 
 /** WhatsApp chat id for a configured person: a bare phone number (digits, +, spaces, dashes) -> <digits>@c.us; anything else unchanged. */
 export const chatId = (id: string): string => (/^[\d+\s().-]+$/.test(id) && /\d/.test(id) ? `${id.replace(/\D/g, '')}@c.us` : id);
@@ -27,7 +27,7 @@ export function pick(r: AwardRound, place: Place, n: number): { round: AwardRoun
   if (!r.candidates.some((c) => c.n === n)) return { round: r, complete: isComplete(r.picks), error: 'no-such-candidate' };
   const picks: AwardRound['picks'] = { ...r.picks };
   let cleared: Place | undefined;
-  for (const p of [1, 2, 3] as const) {
+  for (const p of [1, 2, 3, 4] as const) {
     if (p !== place && picks[p] === n) {
       delete picks[p];
       cleared = p;

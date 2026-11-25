@@ -89,6 +89,23 @@ export function targetRound(
   return null;
 }
 
+/**
+ * Where an award's forwards may come from.
+ * 'round': since the previous round's release. '7d': the last 7 days.
+ * 'week': the 7 days ending at the award's post time (e.g. Monday 08:00 through Sunday night).
+ * For a round not yet released, 'week' starts at the previous round's award time, which
+ * round.windowStart (the previous release) gives via dayAt.
+ */
 export function windowStartFor(def: AwardDef, round: RoundInfo, now: Date): string {
-  return def.window === 'round' ? round.windowStart : new Date(now.getTime() - 7 * 86400000).toISOString();
+  if (def.window === 'week') {
+    return round.releasedAt
+      ? new Date(dayAt(round.releasedAt, def.day).getTime() - 7 * DAY_MS).toISOString()
+      : dayAt(round.windowStart, def.day).toISOString();
+  }
+  return def.window === 'round' ? round.windowStart : new Date(now.getTime() - 7 * DAY_MS).toISOString();
+}
+
+/** The exclusive upper bound on forwards: the award's post time for a released 'week' round, else none. */
+export function windowEndFor(def: AwardDef, round: RoundInfo): string | null {
+  return def.window === 'week' && round.releasedAt ? dayAt(round.releasedAt, def.day).toISOString() : null;
 }

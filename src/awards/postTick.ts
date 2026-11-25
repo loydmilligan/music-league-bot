@@ -65,7 +65,9 @@ export function startAwardPostTick(deps: AwardPostTickDeps): { tick(): Promise<v
     // Fresh read: the tick's snapshot can be stale after an earlier round's awaits.
     const first = deps.store.get(def.key, roundId);
     if (!ready(def, first)) return;
-    const postAt = postAtFor(share.releasedAt, def.day, first.approvedAt!);
+    // An explicit time on the round beats the usual award-day rule (e.g. a late, hand-timed post).
+    const explicit = first.postAt && !Number.isNaN(Date.parse(first.postAt)) ? new Date(first.postAt) : null;
+    const postAt = explicit ?? postAtFor(share.releasedAt, def.day, first.approvedAt!);
     const now = deps.now();
     if (postAt && now.getTime() < postAt.getTime()) return;
 
@@ -85,7 +87,7 @@ export function startAwardPostTick(deps: AwardPostTickDeps): { tick(): Promise<v
     const cur = deps.store.get(def.key, roundId);
     if (!ready(def, cur) || cur.approvedAt !== first.approvedAt) return;
     deps.store.put({ ...cur, postedAt: now.toISOString() });
-    const caption = buildCaption(def, cur, { ...awardLinks(config, def, share.slug), recap });
+    const caption = cur.caption ?? buildCaption(def, cur, { ...awardLinks(config, def, share.slug), recap });
 
     try {
       await withAllowedGroupPost(() => deps.sendImage(config.postGroup, cur.poster!, caption));

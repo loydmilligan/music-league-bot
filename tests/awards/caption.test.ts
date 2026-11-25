@@ -25,3 +25,12 @@ describe('buildCaption', () => {
     expect(c.split('\n')).toHaveLength(4);
   });
 });
+
+describe('buildCaption with a fourth pick', () => {
+  it('adds a fourth name after the medals', () => {
+    const r = { award: 'hba', roundId: 1, approvals: [], picks: { 1: 1, 2: 2, 3: 3, 4: 4 },
+      candidates: [1, 2, 3, 4].map((n) => ({ n, who: `P${n}`, authorId: null, text: '', ts: '2026-11-01T00:00:00Z', msgId: null, reactions: null })) } as never;
+    const def = { name: 'Half Baked' } as never;
+    expect(buildCaption(def, r, { award: 'a', recap: null, digest: 'd' }).split('\n')[1]).toBe('🥇 P1 · 🥈 P2 · 🥉 P3 · 🏅 P4');
+  });
+});

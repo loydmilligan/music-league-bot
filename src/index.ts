@@ -27,8 +27,9 @@ import type { PromptOption, PromptTemplates } from './chat/prompts/types.js';
 import { createJevResponder } from './chat/jevResponder.js';
 import { parseCmuGroups, runCatchMeUp } from './bot/catchMeUp.js';
 import { handleCmuDm } from './bot/cmuDm.js';
-import { handleAwardDm } from './awards/dm.js';
+import { handleAwardDm, retryAwaitingForwards, type AwardDmDeps } from './awards/dm.js';
 import { makeOpenRouterPoster } from './awards/generate.js';
+import { makeOpenRouterReviewer, reviewPoster } from './awards/review.js';
 import { awardsDisabledReason, openAwardStore } from './awards/store.js';
 import { chatId as awardChatId } from './awards/model.js';
 import { seenMessagesDb } from './storage/reactionsDb.js';
@@ -132,35 +133,45 @@ const awardStore = openAwardStore(awardsDir);
 const awardsDisabled = awardsDisabledReason(awardStore);
 const awardsEnabled = awardsDisabled === null;
 if (awardsDisabled) console.log(awardsDisabled);
+const awardDmDeps = (): AwardDmDeps => {
+  const dmTarget = makeDmTarget(client);
+  return {
+    store: awardStore,
+    storeDir: awardsDir,
+    db: seenMessagesDb(),
+    groupName: awardStore.config().groupName,
+    now: () => new Date(),
+    isPerson: async (author, ids) => {
+      for (const id of ids) if (await makeIsOwner(dmTarget, awardChatId(id))(author)) return true;
+      return false;
+    },
+    readReactions: (msgId) => readReactions(client, msgId),
+    sendText: makeSendTextTo(client),
+    sendImage: makeSendImageTo(client),
+    sendFile: makeSendFileTo(client),
+    screenshot: makeScreenshotHtml(client),
+    generatePoster: process.env.OPENROUTER_API_KEY ? makeOpenRouterPoster(process.env.OPENROUTER_API_KEY) : undefined,
+    reviewPoster: process.env.OPENROUTER_API_KEY
+      ? (media, truth, all) => {
+          const key = process.env.OPENROUTER_API_KEY!;
+          const models = awardStore.config().awards.find((a) => a.reviewModels)?.reviewModels ?? ['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'anthropic/claude-haiku-4-5'];
+          return reviewPoster(media, truth, all, models.map((m) => makeOpenRouterReviewer(key, m)));
+        }
+      : undefined,
+    savePoster: async (award, roundId, media) => {
+      const ext = media.mimetype.includes('png') ? 'png' : media.mimetype.includes('webp') ? 'webp' : 'jpg';
+      const dir = path.join(awardsDir, 'posters');
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${roundId}-${award}-${Date.now()}.${ext}`);
+      writeFileSync(file, Buffer.from(media.data, 'base64'), { mode: 0o600 });
+      return file;
+    },
+    log: (l) => console.log(l),
+
+  };
+};
 const awardsDm = awardsEnabled
-  ? (msg: Parameters<typeof handleMessage>[0]) => {
-      const dmTarget = makeDmTarget(client);
-      return handleAwardDm(msg, {
-        store: awardStore,
-        storeDir: awardsDir,
-        db: seenMessagesDb(),
-        groupName: awardStore.config().groupName,
-        now: () => new Date(),
-        isPerson: async (author, ids) => {
-          for (const id of ids) if (await makeIsOwner(dmTarget, awardChatId(id))(author)) return true;
-          return false;
-        },
-        readReactions: (msgId) => readReactions(client, msgId),
-        sendText: makeSendTextTo(client),
-        sendImage: makeSendImageTo(client),
-        sendFile: makeSendFileTo(client),
-        generatePoster: process.env.OPENROUTER_API_KEY ? makeOpenRouterPoster(process.env.OPENROUTER_API_KEY) : undefined,
-        savePoster: async (award, roundId, media) => {
-          const ext = media.mimetype.includes('png') ? 'png' : media.mimetype.includes('webp') ? 'webp' : 'jpg';
-          const dir = path.join(awardsDir, 'posters');
-          mkdirSync(dir, { recursive: true });
-          const file = path.join(dir, `${roundId}-${award}-${Date.now()}.${ext}`);
-          writeFileSync(file, Buffer.from(media.data, 'base64'), { mode: 0o600 });
-          return file;
-        },
-        log: (l) => console.log(l),
-      });
-    }
+  ? (msg: Parameters<typeof handleMessage>[0]) => handleAwardDm(msg, awardDmDeps())
   : undefined;
 
 // Emoji reactions to non-command mentions: preview groups only (the same gate sprint 2 uses).
@@ -282,6 +293,15 @@ client.on('ready', () => {
   const baseUrl = process.env.BOT_UI_INTERNAL_URL ?? 'http://bot-ui:3002';
   if (awardsEnabled && !awardTickStarted) {
     awardTickStarted = true;
+    // Forwards that could not be matched yet are re-checked every 20 s for 10 minutes (queue kept in a file).
+    let retrying = false;
+    setInterval(() => {
+      if (retrying) return;
+      retrying = true;
+      void retryAwaitingForwards(awardDmDeps())
+        .catch((e) => console.error('[awards] retry tick failed:', e instanceof Error ? e.name : e))
+        .finally(() => { retrying = false; });
+    }, 20_000).unref();
     startAwardPostTick({
       store: awardStore,
       db: seenMessagesDb(),

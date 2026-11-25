@@ -92,3 +92,54 @@ describe('matchForward', () => {
     expect(matchForward(db, '   ', G, SINCE)).toEqual([]);
   });
 });
+
+describe('matchForward upper bound', () => {
+  it('drops messages at or after untilIso, keeps the ones before', () => {
+    chat('Sam Test', 'same line', '2026-11-08T23:59:00.000Z');
+    chat('Sam Test', 'same line', '2026-11-09T16:00:00.000Z');
+    const r = matchForward(db, 'same line', G, SINCE, '2026-11-09T16:00:00.000Z');
+    expect(r.map((m) => m.ts)).toEqual(['2026-11-08T23:59:00.000Z']);
+  });
+  it('no untilIso means no upper bound', () => {
+    chat('Sam Test', 'same line', '2026-11-20T00:00:00.000Z');
+    expect(matchForward(db, 'same line', G, SINCE)).toHaveLength(1);
+  });
+});
+
+describe('matchForward falls back to the bot-seen messages', () => {
+  const TEXT = 'a message the pixel feed has not delivered yet';
+  it('finds a message that is only in wa_messages (the Pixel feed has not caught up)', () => {
+    wa('m9', '1555@c.us', 'Pat Example', TEXT, '2026-11-05T12:00:00.000Z');
+    const r = matchForward(db, TEXT, G, SINCE);
+    expect(r).toEqual([{ who: 'Pat Example', authorId: '1555@c.us', text: TEXT, ts: '2026-11-05T12:00:00.000Z', msgId: 'm9' }]);
+  });
+
+  it('does not use the fallback when the Pixel feed already has it (no duplicates)', () => {
+    chat('Pat Example', TEXT, '2026-11-05T12:00:00.000Z');
+    wa('m9', '1555@c.us', 'Pat Example', TEXT, '2026-11-05T12:00:00.000Z');
+    expect(matchForward(db, TEXT, G, SINCE)).toHaveLength(1);
+  });
+
+  it('respects the window, and ignores other chats', () => {
+    wa('m1', '1@c.us', 'Early', TEXT, '2026-10-01T00:00:00.000Z');
+    db.prepare(`INSERT INTO wa_messages (msg_id, chat_id, chat_name, author_id, author_name, snippet, ts) VALUES ('m2','other@g.us','Other','2@c.us','Elsewhere',?,'2026-11-05T12:00:00.000Z')`).run(TEXT);
+    wa('m3', '3@c.us', 'Late', TEXT, '2026-11-20T00:00:00.000Z');
+    expect(matchForward(db, TEXT, G, SINCE, '2026-11-10T00:00:00.000Z')).toEqual([]);
+  });
+
+  it('matches a long forward against a 200-character snippet when the full text is missing', () => {
+    const long = 'word '.repeat(80).trim();
+    wa('m5', '5@c.us', 'Long Writer', long.slice(0, 200), '2026-11-05T12:00:00.000Z');
+    expect(matchForward(db, long, G, SINCE).map((m) => m.msgId)).toEqual(['m5']);
+  });
+
+  it('prefers the stored full text when there is one', () => {
+    const long = 'word '.repeat(80).trim();
+    db.exec('ALTER TABLE wa_messages ADD COLUMN full_text TEXT');
+    wa('m6', '6@c.us', 'Long Writer', long.slice(0, 200), '2026-11-05T12:00:00.000Z');
+    db.prepare("UPDATE wa_messages SET full_text = ? WHERE msg_id = 'm6'").run(long);
+    const r = matchForward(db, long, G, SINCE);
+    expect(r).toHaveLength(1);
+    expect(r[0].text).toBe(long);
+  });
+});
