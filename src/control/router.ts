@@ -16,6 +16,8 @@ export type ControlAction =
   | ({ action: 'round-reveal' } & RoundRevealRequest)
   | { action: 'prompt'; prompt: Record<string, unknown> }
   | { action: 'health' }
+  | { action: 'award-round'; award: string; roundId: number | null }
+  | { action: 'award-poster'; award: string; roundId: number }
   | { action: 'unknown'; reason: string };
 
 /** Pin duration in seconds. Anything non-positive or absent means "don't pin". */
@@ -26,6 +28,21 @@ function parsePin(raw: unknown): number | null {
 export function parseControlRequest(method: string, path: string, body: unknown): ControlAction {
   // Read-only liveness probe; the only GET route.
   if (method === 'GET' && path === '/health') return { action: 'health' };
+  // Read-only award views for local programs (the Half Baked show builder). Never change anything.
+  if (method === 'GET' && (path.startsWith('/awards/round') || path.startsWith('/awards/poster'))) {
+    const u = new URL(path, 'http://control.local');
+    const award = u.searchParams.get('award') ?? '';
+    if (!/^[a-z0-9-]{1,32}$/.test(award)) return { action: 'unknown', reason: 'award (short lowercase key) required' };
+    const raw = u.searchParams.get('round');
+    const roundId = raw === null ? null : /^\d{1,9}$/.test(raw) ? Number(raw) : NaN;
+    if (Number.isNaN(roundId)) return { action: 'unknown', reason: 'round must be a number' };
+    if (u.pathname === '/awards/round') return { action: 'award-round', award, roundId };
+    if (u.pathname === '/awards/poster') {
+      if (roundId === null) return { action: 'unknown', reason: 'round (number) required' };
+      return { action: 'award-poster', award, roundId };
+    }
+    return { action: 'unknown', reason: `unknown path ${u.pathname}` };
+  }
   if (method !== 'POST') return { action: 'unknown', reason: `method ${method} not allowed` };
 
   if (path === '/trigger') return { action: 'trigger' };

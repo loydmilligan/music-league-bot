@@ -6,6 +6,8 @@
  *
  * Routes (see router.ts):
  *   GET  /health                        WhatsApp Web liveness (200 ok / 503 not)
+ *   GET  /awards/round?award=&round=    one award round, read-only (round optional)
+ *   GET  /awards/poster?award=&round=   that round's poster image, read-only
  *   POST /trigger                       run one scheduled poll now
  *   POST /send {roundId, target, mode}  send any round's digest to any group
  *                                       (mode defaults to dry-run)
@@ -46,6 +48,10 @@ export interface ControlHandlers {
   onRoundReveal: (request: RoundRevealRequest) => Promise<RevealAnnouncementResult>;
   onPrompt: (prompt: Record<string, unknown>) => Promise<{ id: string }>;
   onHealth: () => Promise<HealthResult>;
+  /** Read-only: one award round as JSON, or null when there is none. */
+  onAwardRound: (award: string, roundId: number | null) => Promise<unknown | null>;
+  /** Read-only: the round's poster image, or null. */
+  onAwardPoster: (award: string, roundId: number) => Promise<{ name: string; data: Buffer } | null>;
 }
 
 // Bind on the compose network so bot-ui (a sibling container) can POST /trigger
@@ -82,6 +88,16 @@ export function startControlServer(handlers: ControlHandlers): http.Server {
         if (route.action === 'health') {
           const result = await handlers.onHealth();
           reply(result.ok ? 200 : 503, result);
+        } else if (route.action === 'award-round') {
+          const round = await handlers.onAwardRound(route.award, route.roundId);
+          reply(round ? 200 : 404, round ? { ok: true, round } : { ok: false, reason: 'no such award round' });
+        } else if (route.action === 'award-poster') {
+          const poster = await handlers.onAwardPoster(route.award, route.roundId);
+          if (!poster) reply(404, { ok: false, reason: 'no poster for that round' });
+          else {
+            res.writeHead(200, { 'content-type': /\.png$/i.test(poster.name) ? 'image/png' : 'image/jpeg', 'content-length': poster.data.length });
+            res.end(poster.data);
+          }
         } else if (route.action === 'trigger') {
           await handlers.onTrigger();
           reply(200, { ok: true, action: 'trigger' });

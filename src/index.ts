@@ -31,6 +31,7 @@ import { handleAwardDm, retryAwaitingForwards, type AwardDmDeps } from './awards
 import { makeOpenRouterPoster } from './awards/generate.js';
 import { makeOpenRouterReviewer, reviewPoster } from './awards/review.js';
 import { awardsDisabledReason, openAwardStore } from './awards/store.js';
+import { exportRound, posterFile } from './awards/export.js';
 import { chatId as awardChatId } from './awards/model.js';
 import { seenMessagesDb } from './storage/reactionsDb.js';
 import { makeRecapUrlFor, startAwardPostTick } from './awards/postTick.js';
@@ -342,6 +343,8 @@ client.on('ready', () => {
   // round's digest to any group. See src/control/server.ts.
   startControlServer({
     onHealth: () => probeHealth(() => client.getState()),
+    onAwardRound: async (award, roundId) => (awardsEnabled ? exportRound(awardStore, seenMessagesDb(), award, roundId, new Date()) : null),
+    onAwardPoster: async (award, roundId) => (awardsEnabled ? posterFile(awardStore, awardsDir, award, roundId) : null),
     onTrigger: runOnce,
     onSend: (req) =>
       runManualSend(

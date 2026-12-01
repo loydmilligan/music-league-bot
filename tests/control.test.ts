@@ -80,4 +80,21 @@ describe('parseControlRequest', () => {
       action: 'unknown', reason: 'player DMs cannot target a group',
     });
   });
+
+  it('GET /awards/round reads one award round, round optional', () => {
+    expect(parseControlRequest('GET', '/awards/round?award=hba', {})).toEqual({ action: 'award-round', award: 'hba', roundId: null });
+    expect(parseControlRequest('GET', '/awards/round?award=hba&round=173', {})).toEqual({ action: 'award-round', award: 'hba', roundId: 173 });
+  });
+
+  it('GET /awards/poster needs a round', () => {
+    expect(parseControlRequest('GET', '/awards/poster?award=hba&round=172', {})).toEqual({ action: 'award-poster', award: 'hba', roundId: 172 });
+    expect(parseControlRequest('GET', '/awards/poster?award=hba', {}).action).toBe('unknown');
+  });
+
+  it('award reads refuse a bad award key, a bad round, and POST', () => {
+    expect(parseControlRequest('GET', '/awards/round?award=../x', {}).action).toBe('unknown');
+    expect(parseControlRequest('GET', '/awards/round?award=hba&round=abc', {}).action).toBe('unknown');
+    expect(parseControlRequest('GET', '/awards/roundx?award=hba', {}).action).toBe('unknown');
+    expect(parseControlRequest('POST', '/awards/round?award=hba', {}).action).toBe('unknown');
+  });
 });
