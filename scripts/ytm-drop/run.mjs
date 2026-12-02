@@ -277,7 +277,7 @@ function controlPost(route, payload, timeoutMs = 90_000) {
 		'docker',
 		[
 			'exec', BOT_CONTAINER, 'node', '-e',
-			`fetch('http://localhost:3003/${route}',{method:'POST',headers:{'content-type':'application/json'},body:process.argv[1]}).then(async r=>{const t=await r.text(); console.log(r.status, t); process.exit(r.ok?0:1)})`,
+			`fetch('http://localhost:3003/${route}',{method:'POST',headers:Object.assign({'content-type':'application/json'},process.env.BOT_CONTROL_SECRET?{'x-control-secret':process.env.BOT_CONTROL_SECRET.trim()}:{}),body:process.argv[1]}).then(async r=>{const t=await r.text(); console.log(r.status, t); process.exit(r.ok?0:1)})`,
 			JSON.stringify(payload),
 		],
 		{ encoding: 'utf8', timeout: timeoutMs },

@@ -1,5 +1,6 @@
 import type { WhatsappChannelConfig } from '$lib/notifications/config.js';
 import type { AlertPayload, Channel } from './types.js';
+import { botControlHeaders } from '../../botControl.js';
 
 function asCfg(cfg: unknown): WhatsappChannelConfig {
   const c = (cfg ?? {}) as Partial<WhatsappChannelConfig>;
@@ -25,7 +26,7 @@ export const whatsappChannel: Channel = {
     try {
       const res = await fetchFn(`${url}/notify`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: botControlHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ text: composeText(p) }),
       });
       return res.ok ? { ok: true } : { ok: false, error: `control /notify ${res.status}` };

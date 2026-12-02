@@ -4,6 +4,7 @@ import { getDb } from '$lib/db/client.js';
 import { claimApproval, completeApproval } from '$lib/digest/approvals.js';
 import { bearerOk } from '$lib/digest/callbackAuth.js';
 import { getNotificationsConfig } from '$lib/notifications/config.js';
+import { botControlHeaders } from '$lib/botControl.js';
 
 const uiBase = process.env.BOT_UI_INTERNAL_URL ?? 'http://localhost:3002';
 const botControlUrl = process.env.BOT_CONTROL_URL ?? 'http://bot:3003';
@@ -37,7 +38,7 @@ export const POST: RequestHandler = async ({ request }) => {
       if (!res.ok) throw new Error(`finalize ${res.status}`);
     },
     triggerSend: async () => {
-      const res = await fetch(`${botControlUrl}/trigger`, { method: 'POST' });
+      const res = await fetch(`${botControlUrl}/trigger`, { method: 'POST', headers: botControlHeaders() });
       if (!res.ok) throw new Error(`trigger ${res.status}`);
     },
     now,

@@ -3,6 +3,7 @@ import type { VideoReview } from './videoReview.js';
 import { getReview, includedVideoIds, markSent, markFailed, markPlaylistBuilt } from './videoReview.js';
 import { credsFromEnv, createPlaylist, totalRuntimeMin } from './youtube.js';
 import { renderVideoCover } from './videoCover.js';
+import { botControlHeaders } from '../botControl.js';
 
 const botControlUrl = () => process.env.BOT_CONTROL_URL ?? 'http://bot:3003';
 
@@ -20,7 +21,7 @@ export async function sendMedia(
 ): Promise<void> {
   const res = await fetchFn(`${botControlUrl()}/media`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: botControlHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ target, file, caption }),
   });
   if (!res.ok) throw new Error(describeSendFailure('media', res.status, await res.text()));
@@ -31,7 +32,7 @@ export async function sendText(target: string, text: string, fetchFn: typeof fet
   // roundId, not a message.
   const res = await fetchFn(`${botControlUrl()}/say`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: botControlHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ target, text }),
   });
   if (!res.ok) throw new Error(describeSendFailure('say', res.status, await res.text()));

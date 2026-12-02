@@ -5,6 +5,7 @@
  *
  *   SURVEY_DATA_DIR   player-settings JSON (survey app data/)
  *   BOT_CONTROL_URL   http://127.0.0.1:3003  (POST /dm)
+ *   BOT_CONTROL_SECRET  sent as X-Control-Secret (the bot's shared control secret)
  *   NTFY_URL          https://ntfy.mattmariani.com
  *   NTFY_TOKEN        optional
  *   REMINDERS_USE_CLI=1  fetch deadlines via cli-web-musicleague
@@ -120,9 +121,10 @@ function e164FromTarget(target: string): string {
 
 async function sendDm(send: PlannedSend): Promise<{ sent: boolean; reason?: string }> {
   const text = send.click ? `${send.title}\n${send.body}\n${send.click}` : `${send.title}\n${send.body}`;
+  const secret = process.env.BOT_CONTROL_SECRET?.trim();
   const res = await fetch(`${BOT}/dm`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(secret ? { 'x-control-secret': secret } : {}) },
     body: JSON.stringify({ to: e164FromTarget(send.target), text }),
   });
   return res.json().catch(() => ({ sent: false, reason: `bot ${res.status}` })) as Promise<{ sent: boolean; reason?: string }>;
