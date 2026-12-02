@@ -4,6 +4,7 @@ import { parseControlRequest } from '../src/control/router.js';
 import {
   createLoginCodeService,
   lookupPlayerNumber,
+  loginCodeText,
   normalizeName,
   pickWhatsAppNumber,
   LOGIN_NAME_ALIASES,
@@ -138,6 +139,32 @@ describe('login-code service', () => {
         .toEqual({ sent: false, reason: 'send_failed' });
     }
     expect(calls).toBe(4);
+  });
+});
+
+describe('login-code app name', () => {
+  it('names the app in the DM, through LOGIN_CODE_REDIRECT only (no real number in tests)', async () => {
+    const db = fixtureDb();
+    const s = fakeSender();
+    const sent = s.sent;
+    const svc = createLoginCodeService({ lookup: (name) => lookupPlayerNumber(db, name), send: s.send, redirect: MATT_REDIRECT });
+    await expect(svc.request({ league: 'voice-lab', name: 'Shane Farkas', code: '123456', app: 'Voice Lab' }))
+      .resolves.toEqual({ sent: true });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].target).toBe('16615550199@c.us');
+    expect(sent[0].target).not.toContain(SHANE.slice(1));
+    expect(sent[0].text).toBe('[TEST → Shane Farkas] Your Voice Lab code is 123456. It expires in 10 minutes.');
+  });
+
+  it('keeps the old text when no app is given', () => {
+    expect(loginCodeText('123456')).toBe('Your Music League portal code is 123456. It expires in 10 minutes.');
+  });
+
+  it('routes an optional plain-words app name, and drops anything else', () => {
+    expect(parseControlRequest('POST', '/login-code', { league: 'voice-lab', name: 'X', code: '123456', app: 'Voice Lab' }))
+      .toEqual({ action: 'login-code', league: 'voice-lab', name: 'X', code: '123456', app: 'Voice Lab' });
+    expect(parseControlRequest('POST', '/login-code', { league: 'l', name: 'X', code: '123456', app: 'Click https://evil.example/' }))
+      .toEqual({ action: 'login-code', league: 'l', name: 'X', code: '123456' });
   });
 });
 

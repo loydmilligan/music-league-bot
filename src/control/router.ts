@@ -12,7 +12,7 @@ export type ControlAction =
   | { action: 'media'; target: string | null; file: string; caption: string | null; pin: number | null }
   | { action: 'say'; target: string | null; text: string; pin: number | null }
   | { action: 'dm'; to: string; text: string }
-  | { action: 'login-code'; league: string; name: string; code: string }
+  | { action: 'login-code'; league: string; name: string; code: string; app?: string }
   | ({ action: 'round-reveal' } & RoundRevealRequest)
   | { action: 'prompt'; prompt: Record<string, unknown> }
   | { action: 'health' }
@@ -164,7 +164,9 @@ export function parseControlRequest(method: string, path: string, body: unknown)
     if (typeof b.code !== 'string' || !/^\d{6}$/.test(b.code)) {
       return { action: 'unknown', reason: 'code (6-digit string) required' };
     }
-    return { action: 'login-code', league: b.league.trim(), name: b.name.trim(), code: b.code };
+    // Optional app name for the DM ("Your Voice Lab code is …"); plain words only, else the default text.
+    const app = typeof b.app === 'string' && /^[A-Za-z0-9][A-Za-z0-9 .'-]{0,39}$/.test(b.app.trim()) ? b.app.trim() : null;
+    return { action: 'login-code', league: b.league.trim(), name: b.name.trim(), code: b.code, ...(app ? { app } : {}) };
   }
 
   // Plain text to an arbitrary chat, optionally pinned (how-to-play explainer).

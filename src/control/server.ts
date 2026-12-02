@@ -12,11 +12,15 @@
  *   POST /send {roundId, target, mode}  send any round's digest to any group
  *                                       (mode defaults to dry-run)
  *   POST /notify {text}                 DM the bot owner (fixed recipient)
- *   POST /login-code {league,name,code} DM a portal login code to the player's
+ *   POST /login-code {league,name,code,app?} DM a login code to the player's
  *                                       number on file (or LOGIN_CODE_REDIRECT)
+ *
+ * Every route except GET /health checks X-Control-Secret (secret.ts):
+ * BOT_CONTROL_SECRET, and BOT_CONTROL_SECRET_MODE=warn (default) or enforce.
  */
 import http from 'node:http';
 import { parseControlRequest } from './router.js';
+import { checkControlSecret, secretMode } from './secret.js';
 import type { ManualSendReq, ManualSendResult } from '../digest/manualSend.js';
 import type { RoundRevealRequest, RevealAnnouncementResult } from '../reveal/announcement.js';
 import type { HealthResult } from '../whatsapp/health.js';
@@ -74,9 +78,23 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 
 export function startControlServer(handlers: ControlHandlers): http.Server {
   const port = Number(process.env.BOT_CONTROL_PORT) || DEFAULT_CONTROL_PORT;
+  const secret = process.env.BOT_CONTROL_SECRET?.trim() || undefined;
+  const mode = secretMode(process.env.BOT_CONTROL_SECRET_MODE);
+  if (!secret) console.warn('[control] BOT_CONTROL_SECRET is not set: control routes are open to anything that can reach them');
+  else console.log(`[control] shared secret required (mode: ${mode})`);
 
   const server = http.createServer((req, res) => {
     void (async () => {
+      const gate = checkControlSecret({
+        method: req.method ?? '', path: req.url ?? '', presented: req.headers['x-control-secret'], secret, mode,
+      });
+      if (gate.logLine) console.warn(gate.logLine);
+      if (!gate.allow) {
+        req.resume();
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, reason: 'control secret required' }));
+        return;
+      }
       const body = await readBody(req);
       const route = parseControlRequest(req.method ?? '', req.url ?? '', body);
       const reply = (status: number, payload: unknown) => {
@@ -127,7 +145,9 @@ export function startControlServer(handlers: ControlHandlers): http.Server {
           reply(result.sent ? 200 : 400, { ok: result.sent, action: 'dm', ...result });
         } else if (route.action === 'login-code') {
           // Shape is exactly { sent, reason? } — never the phone number.
-          const result = await handlers.onLoginCode({ league: route.league, name: route.name, code: route.code });
+          const result = await handlers.onLoginCode({
+            league: route.league, name: route.name, code: route.code, ...(route.app ? { app: route.app } : {}),
+          });
           reply(200, result);
         } else {
           reply(400, { ok: false, reason: route.reason });

@@ -16,7 +16,7 @@ import { normalizeE164, resolveDmTarget } from './dmGuard.js';
 
 export type LoginCodeReason = 'unknown_player' | 'no_number' | 'rate_limited' | 'send_failed';
 export type LoginCodeResult = { sent: true } | { sent: false; reason: LoginCodeReason };
-export interface LoginCodeRequest { league: string; name: string; code: string }
+export interface LoginCodeRequest { league: string; name: string; code: string; app?: string }
 
 /** Lookup result: null = no such player; e164 null = player has no usable number. */
 export type LoginCodeLookup = (name: string) => { player: string; e164: string | null } | null;
@@ -57,8 +57,8 @@ export function lookupPlayerNumber(db: Database.Database, name: string): { playe
   return { player: player.name, e164: pickWhatsAppNumber(rows.map((r) => r.identifier)) };
 }
 
-export function loginCodeText(code: string): string {
-  return `Your Music League portal code is ${code}. It expires in 10 minutes.`;
+export function loginCodeText(code: string, app?: string): string {
+  return `Your ${app || 'Music League portal'} code is ${code}. It expires in 10 minutes.`;
 }
 
 export function createLoginCodeService(opts: {
@@ -91,8 +91,8 @@ export function createLoginCodeService(opts: {
         return { sent: false, reason: 'send_failed' };
       }
       const text = redirecting
-        ? `[TEST → ${found.player}] ${loginCodeText(req.code)}`
-        : loginCodeText(req.code);
+        ? `[TEST → ${found.player}] ${loginCodeText(req.code, req.app)}`
+        : loginCodeText(req.code, req.app);
       try {
         await opts.send(decision.target, text);
       } catch (err) {
